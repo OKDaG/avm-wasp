@@ -7,6 +7,7 @@
 #   wireless  {config}  complete /etc/config/wireless, then "wifi reload"
 #   status    {}        what is there, and per AP interface band, ssid,
 #                       channel, width, txpower and the number of clients
+#   log       {}        the WASP's kernel and system log (it has no shell)
 
 . /usr/share/libubox/jshn.sh
 
@@ -32,7 +33,7 @@ phy5() {
 
 case "$1" in
 list)
-	echo '{ "caldata": { "hex": "str" }, "caldata5g": { "hex": "str" }, "wireless": { "config": "str" }, "status": { } }'
+	echo '{ "caldata": { "hex": "str" }, "caldata5g": { "hex": "str" }, "wireless": { "config": "str" }, "status": { }, "log": { } }'
 	;;
 call)
 	input=$(cat)
@@ -100,6 +101,12 @@ call)
 			json_close_object
 		done
 		json_close_array
+		json_dump
+		;;
+	log)
+		json_init
+		json_add_string kernel "$(dmesg | tail -n 300)"
+		json_add_string system "$(logread -l 100 2>/dev/null)"
 		json_dump
 		;;
 	esac

@@ -26,3 +26,6 @@ tools/dbg/wrecv
 
 # local build logs
 build-logs/
+
+# python bytecode (tools/)
+__pycache__/

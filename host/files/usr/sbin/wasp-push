@@ -3,6 +3,7 @@
 # Push calibration data and the wireless config to the WASP (rpcd "wasp"
 # object) over the non-bridged management link.
 #   wasp-push status      the WASP's answer (JSON)
+#   wasp-push log         the WASP's kernel log, then its system log
 #   wasp-push caldata     ath9k EEPROM from urlader (2.4 GHz)
 #   wasp-push caldata5g   QCA988x calibration from urlader (5 GHz)
 #   wasp-push wireless    /etc/config/wireless built from /etc/config/wasp
@@ -162,11 +163,16 @@ push_wireless() {
 
 case "${1:-all}" in
 status) call status '{}' ;;
+log)
+	json_load "$(call log '{}')" && json_select result && json_select 2 || exit 1
+	json_get_var k kernel; json_get_var l system
+	printf '%s\n--- system log ---\n%s\n' "$k" "$l"
+	exit 0 ;;
 caldata) push_caldata ;;
 caldata5g) push_caldata5g ;;
 wireless) push_wireless ;;
 config) wireless_config; exit 0 ;;
 all) push_caldata; echo; push_caldata5g; echo; push_wireless ;;
-*) echo "usage: $0 [status|caldata|caldata5g|wireless|config|all]" >&2; exit 1 ;;
+*) echo "usage: $0 [status|log|caldata|caldata5g|wireless|config|all]" >&2; exit 1 ;;
 esac
 echo

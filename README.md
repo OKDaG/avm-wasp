@@ -8,8 +8,244 @@ initramfs built for the WASP), and then tells it what to do.
 
 | Box | 2.4 GHz (ath9k, on the SoC) | 5 GHz (QCA988x, PCIe) |
 | --- | --- | --- |
-| FRITZ!Box 7490 | works | works (ath10k-ct) |
+| FRITZ!Box 7490 (Micron NAND) | works | works (ath10k-ct), see [known issues](#known-issues) |
+| FRITZ!Box 7490 (other NAND) | untested, same board | untested |
 | FRITZ!Box 3490 / 5490 | untested | untested |
+
+Tested on OpenWrt 25.12.6 with one FRITZ!Box 7490 (Micron NAND), flashed and
+running, with clients on both bands.
+
+- [Install step by step](#install-step-by-step)
+- [Updating](#updating) · [Back to FRITZ!OS](#back-to-fritzos) ·
+  [Troubleshooting](#troubleshooting) · [Known issues](#known-issues)
+- [How it works](#how-it-works) · [Building](#building) · [Layout](#layout)
+
+## Install step by step
+
+This replaces FRITZ!OS with OpenWrt. OpenWrt on the 7490 has no DSL
+telephony, no ISDN and no DECT of its own (for DECT see
+[openDECTcell](https://github.com/openDECTcell/opendectcell)). The way back
+is AVM's recovery tool ([Back to FRITZ!OS](#back-to-fritzos)).
+
+### 0. What you need
+
+- The box, and a PC with an Ethernet port, Python 3 and
+  [Docker](https://docs.docker.com/get-docker/) (for the builds; on macOS and
+  Windows Docker Desktop).
+- From [downloads.openwrt.org](https://downloads.openwrt.org/releases/25.12.6/targets/lantiq/xrx200/),
+  for your NAND type (step 1), checked against the `sha256sums` file there:
+  - `openwrt-25.12.6-lantiq-xrx200-avm_fritz7490-micron-initramfs-kernel.bin`
+    (other NAND: `...-avm_fritz7490-initramfs-kernel.bin`)
+  - `openwrt-25.12.6-lantiq-xrx200-avm_fritz7490-micron-squashfs-sysupgrade.bin`
+    (other NAND: `...-avm_fritz7490-squashfs-sysupgrade.bin`)
+  - `openwrt-sdk-25.12.6-lantiq-xrx200_gcc-14.3.0_musl.Linux-x86_64.tar.zst`
+    (the SDK, for building)
+- The FRITZ!OS image for your box (`FRITZ.Box_7490-07.63.image`), from AVM's
+  download server. You only take one file out of it (step 2); nothing of it
+  goes onto the box otherwise.
+- A clone of this repository and of OpenWrt at the same release:
+
+  ```sh
+  git clone https://github.com/OKDaG/avm-wasp.git
+  git clone --depth 1 --filter=blob:none --sparse -b v25.12.6 https://github.com/openwrt/openwrt.git
+  cd openwrt && git sparse-checkout set target/linux/lantiq/files/arch/mips/boot/dts/lantiq
+  patch -p1 < ../avm-wasp/dts/0001-lantiq-fritz7490-add-wasp.patch && cd ..
+  ```
+
+### 1. Find out which NAND the box has
+
+In FRITZ!OS open `http://192.168.178.1/support.lua`, download the support
+data and search for `NAND device`. "Micron" means the `-micron` images,
+anything else the images without it (from the
+[OpenWrt wiki](https://openwrt.org/toh/avm/fritz.box.7490)).
+
+### 2. Take the WASP's boot firmware out of the FRITZ!OS image
+
+```sh
+python3 -I avm-wasp/tools/wasp-fw-extract.py FRITZ.Box_7490-07.63.image
+```
+
+This writes `netboot.fw` (13 380 bytes) and says whether it is a build known
+to boot the WASP. It is AVM's firmware: keep it for yourself, do not share it.
+
+### 3. Build the packages, the WASP image and the flash image
+
+The official sysupgrade image does not know the WASP: its device tree lacks
+the WASP node and the `lan-wasp` switch port. `tools/mk-wasp-sysupgrade.sh`
+puts a device tree with them into the official image and changes nothing
+else (kernel and root filesystem stay byte for byte the same).
+
+Everything runs in Docker. The SDK is an x86-64 Linux program; on another
+machine Docker emulates it (slower, but works).
+
+```sh
+docker volume create avm-wasp-sdk
+docker run --rm --platform linux/amd64 -v avm-wasp-sdk:/w -v "$PWD":/x debian:13-slim sh -euc '
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends build-essential python3 file \
+    rsync wget unzip gawk zstd libncurses-dev git ca-certificates patch xz-utils >/dev/null
+  cd /w
+  tar --zstd -xf /x/openwrt-sdk-25.12.6-lantiq-xrx200_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  sdk=/w/openwrt-sdk-25.12.6-lantiq-xrx200_gcc-14.3.0_musl.Linux-x86_64
+  (cd $sdk && ./scripts/feeds update base luci && ./scripts/feeds install luci-base)
+  sh /x/avm-wasp/tools/build.sh $sdk
+  sh /x/avm-wasp/tools/mk-wasp-sysupgrade.sh $sdk \
+    /x/openwrt/target/linux/lantiq/files/arch/mips/boot/dts/lantiq \
+    /x/openwrt-25.12.6-lantiq-xrx200-avm_fritz7490-micron-squashfs-sysupgrade.bin \
+    /x/avm-wasp/deploy/wasp-sysupgrade.bin'
+```
+
+(Other NAND: give the `...-avm_fritz7490-squashfs-sysupgrade.bin` instead;
+the script picks the matching device tree.)
+
+The WASP image is a whole OpenWrt build for the WASP (ath79), about an hour
+or more the first time:
+
+```sh
+sh avm-wasp/tools/build-wasp-image.sh
+```
+
+Afterwards `avm-wasp/deploy/` holds `kmod-avm-wasp-*.apk`,
+`avm-wasp-*.apk`, `luci-app-avm-wasp-*.apk`, `wasp-sysupgrade.bin` and
+`wasp-image.bin`. The Docker volumes `avm-wasp-sdk` and `avm-wasp-build`
+take some 15 GB; remove them with `docker volume rm` when you are done.
+
+### 4. Boot OpenWrt from RAM
+
+The box's boot loader (EVA) accepts an image over FTP for a few seconds
+after power-on. Connect **only the PC** to a LAN port of the box (the RAM
+system hands out addresses by DHCP). Give the PC the address
+`192.168.178.2/24` and, as a second one, `192.168.1.2/24`. Then start:
+
+```sh
+python3 avm-wasp/tools/eva-ramboot.py openwrt-25.12.6-lantiq-xrx200-avm_fritz7490-micron-initramfs-kernel.bin --ip 192.168.178.1 --wait 600
+```
+
+and switch the box off and on within those 600 seconds. The script waits for
+EVA, sends the image and ends with `image sent, EVA boots it`. About 30
+seconds later OpenWrt answers at `192.168.1.1` (`ssh root@192.168.1.1`, no
+password). The flash is untouched so far: switching the box off and on
+brings FRITZ!OS back.
+
+### 5. Save the SPI flash (recommended)
+
+The 1 MB SPI flash holds the boot loader with the box's calibration data
+and the FRITZ!OS settings (TFFS). OpenWrt does not write to it, but keep a
+copy:
+
+```sh
+for m in 2 3 4; do ssh root@192.168.1.1 "cat /dev/mtd${m}ro" > mtd$m.bin; done
+```
+
+(`mtd2` urlader, `mtd3` and `mtd4` tffs, as `/proc/mtd` of the RAM system
+lists them.)
+
+### 6. Flash
+
+```sh
+ssh root@192.168.1.1 'cat > /tmp/openwrt.bin' < avm-wasp/deploy/wasp-sysupgrade.bin
+sha256sum avm-wasp/deploy/wasp-sysupgrade.bin        # macOS: shasum -a 256
+ssh root@192.168.1.1 'sha256sum /tmp/openwrt.bin && sysupgrade -T /tmp/openwrt.bin && sysupgrade -n /tmp/openwrt.bin'
+```
+
+Both checksums must be the same, and `sysupgrade -T` must pass. The box
+writes the NAND and starts OpenWrt from it (the SSH session ends with
+`Connection failed`, that is normal). It comes back at `192.168.1.1`.
+
+### 7. Set a password, install the packages and the boot files
+
+```sh
+ssh root@192.168.1.1 passwd
+scp -O avm-wasp/deploy/*.apk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/kmod-avm-wasp-*.apk /tmp/avm-wasp-*.apk /tmp/luci-app-avm-wasp-*.apk'
+ssh root@192.168.1.1 mkdir -p /lib/firmware/avm-wasp
+scp -O netboot.fw avm-wasp/deploy/wasp-image.bin root@192.168.1.1:/lib/firmware/avm-wasp/
+ssh root@192.168.1.1 reboot
+```
+
+The packages need nothing beyond the official image, so no internet
+connection is needed. The reboot brings up the WASP's network (`lan-wasp`,
+VLAN 5 in `br-lan`), which the installation configured. Instead of `scp` the
+two boot files can also be uploaded on the LuCI page.
+
+### 8. Switch on wifi
+
+Log in to LuCI at `http://192.168.1.1`, open **Network > Wireless**. The
+page shows the WASP (`running` after about two minutes), the boot files and,
+per band, the access point settings: switch it on, set SSID and password,
+save. 5 GHz channels from 52 on need about a minute of radar detection (DFS)
+before the access point sends.
+
+On the command line the same settings are `/etc/config/wasp`
+(`uci show wasp`); every change is pushed to the WASP.
+
+### 9. Fit the box into your network
+
+The box is now a router with OpenWrt's defaults (LAN `192.168.1.1`, DHCP
+server on). As an access point in an existing network, for example: LAN as
+DHCP client, own DHCP and router advertisements off:
+
+```sh
+uci set network.lan.proto=dhcp
+uci delete network.lan.ipaddr; uci delete network.lan.netmask; uci -q delete network.lan.ip6assign
+uci set dhcp.lan.ignore=1; uci set dhcp.lan.ra=disabled; uci set dhcp.lan.dhcpv6=disabled
+uci commit; /etc/init.d/odhcpd disable; reboot
+```
+
+Then plug it into your network; it gets an address from your router, and
+its IPv6 link-local address still reaches it directly from the PC.
+
+## Updating
+
+- **OpenWrt**: always flash an image made with `tools/mk-wasp-sysupgrade.sh`
+  (an official one would boot without the WASP), with `sysupgrade` but
+  **without** `-n` to keep the settings. `/lib/firmware/avm-wasp/` is kept.
+  Install the three packages again afterwards (step 7).
+- **avm-wasp**: install the new packages with `apk add --allow-untrusted`,
+  and copy a new `wasp-image.bin` to `/lib/firmware/avm-wasp/`, then
+  `service avm-wasp restart`.
+
+## Back to FRITZ!OS
+
+AVM's recovery program for the 7490 (`FRITZ.Box_7490-<version>.recover.exe`,
+Windows, from AVM's download server) writes FRITZ!OS over EVA. The SPI flash
+is not touched by OpenWrt, so the box keeps its identity and calibration
+data; the saved copies of step 5 are a reserve.
+
+## Troubleshooting
+
+| What | Where to look |
+| --- | --- |
+| state of the WASP and its access points | `wasp-push status` |
+| what the service did | `logread -e avm-wasp` |
+| the WASP's own kernel and system log | `wasp-push log` |
+| `boot file missing` | `/lib/firmware/avm-wasp/netboot.fw` and `wasp-image.bin` |
+| `the WASP booted but does not answer` | `ip -6 addr show lan-wasp` must have `fe80::1`; else `service network reload` |
+| `5 GHz radio not set up: no 5 GHz radio on PCIe`, or the WASP stops answering | is openDECTcell running? See [known issues](#known-issues) |
+
+The service asks the WASP every 30 s, boots it again after three missed
+answers and pushes the settings again; a first boot that gets no answer is
+repeated by itself.
+
+## Known issues
+
+- **openDECTcell 0.3.7 and the WASP do not run together yet.** On the 7490,
+  openDECTcell loads the FPGA on the PCM bus. FRITZ!OS sends that FPGA a set
+  of register commands right after loading it and keeps idle PCM frames
+  running from then on; openDECTcell 0.3.7 does neither. An FPGA left like
+  that stops the WASP: it no longer answers, or it comes back without 5 GHz
+  (`wasp-push log | grep ar724x` shows `PCIe link is down`). With the
+  FRITZ!OS sequence rebuilt by hand, WASP, 2.4 and 5 GHz ran next to the
+  loaded FPGA on the test box. Until openDECTcell does this itself, keep it
+  disabled (`service opendectcell disable`) and reboot the box once if it
+  ran.
+- A WASP boot sometimes gets no answer and is repeated by the service
+  (seen after box boots and after restarts); the access points then come up
+  three to six minutes later.
+- With openDECTcell installed, one of two box boots logged an SPI timeout of
+  the flash that holds the calibration data, while the WASP was booting; the
+  DECT firmware upload failed on that boot, and the WASP service read the
+  data on its next attempt.
 
 ## How it works
 
@@ -33,16 +269,30 @@ initramfs built for the WASP), and then tells it what to do.
   2.4 GHz also 802.11b/g/n, g/n or n only and 20/40 MHz, 5 GHz 20/40/80 MHz
   on channels 36-64 and 100-140) and the two boot files, with upload buttons.
 
-## Boot files
+### Boot files
 
 The WASP needs two files in `/lib/firmware/avm-wasp/` (kept across a
-sysupgrade), uploaded in LuCI or copied there by hand:
+sysupgrade):
 
-- `netboot.fw`: AVM's network boot firmware for stage 1. It is **not part of
-  this repository and is not shipped**; take it from the FRITZ!OS image of
-  your own box. Builds known to work are listed by SHA-256 in
-  `host/files/usr/share/avm-wasp/firmware.sh`.
+- `netboot.fw`: AVM's network boot firmware for stage 1
+  (`/lib/firmware/ath_tgt_fw1.fw` inside FRITZ!OS). It is **not part of this
+  repository and is not shipped**; `tools/wasp-fw-extract.py` takes it from
+  the FRITZ!OS image of your own box. Builds known to work are listed by
+  SHA-256 in `host/files/usr/share/avm-wasp/firmware.sh`.
 - `wasp-image.bin`: the OpenWrt image for the WASP, built from `wasp-image/`.
+
+## Building
+
+- Host packages: `tools/build.sh <sdk>` with the OpenWrt SDK for
+  `lantiq/xrx200` (25.12) and the LuCI feed; it copies `kmod/`, `host/` and
+  `luci/` into the SDK, builds them and puts the packages into `deploy/`.
+- WASP image: `tools/build-wasp-image.sh` runs `wasp-image/build-in-pod.sh`
+  in a Debian 13 container (OpenWrt 25.12, target `ath79/generic`, device
+  `avm_fritzx490-wasp`); `tools/mk-k3s-build.py` does the same as a
+  Kubernetes pod. The image size must end up as 212 modulo 1024: the stage 1
+  firmware accepts nothing else; the build takes care of it.
+- Flash image: `tools/mk-wasp-sysupgrade.sh` (step 3), with
+  `tools/eva-split.py`, `tools/build-dtb.sh` and `tools/eva-pack.sh`.
 
 ## Layout
 
@@ -53,36 +303,16 @@ sysupgrade), uploaded in LuCI or copied there by hand:
 | `luci/` | `luci-app-avm-wasp`: the LuCI page |
 | `dts/` | device tree patch for the 7490 (WASP node, `lan-wasp` port) |
 | `wasp-image/` | WASP image: OpenWrt patch, device tree, rootfs overlay, build script |
-| `tools/` | build helpers, EVA RAM boot, and `dbg/`: bare-metal and host diagnostics |
+| `tools/` | build helpers, flash image, firmware extraction, EVA RAM boot, and `dbg/`: bare-metal and host diagnostics |
 | `docs/` | notes, e.g. the settings the LuCI page offers |
-
-## Building
-
-- Host packages: OpenWrt SDK for `lantiq/xrx200` (25.12) with the LuCI feed.
-  Copy `kmod/`, `host/` and `luci/` into the SDK's `package/` and run
-  `make package/<name>/compile`; `tools/build.sh` does it for the driver.
-- WASP image: `wasp-image/build-in-pod.sh` builds it in a Debian 13
-  container (OpenWrt 25.12, target `ath79/generic`, device
-  `avm_fritzx490-wasp`). `tools/mk-k3s-build.py` wraps it as a Kubernetes pod.
-  The image size must end up as 212 modulo 1024: the stage 1 firmware
-  accepts nothing else.
-
-## Installing
-
-```sh
-apk add --allow-untrusted kmod-avm-wasp-*.apk avm-wasp-*.apk luci-app-avm-wasp-*.apk
-```
-
-Then upload `netboot.fw` and `wasp-image.bin` under Network > Wireless, set
-SSID and password, and switch the access point on. The box's device tree
-must have the WASP node (`dts/`).
 
 ## Credits and licence
 
 The boot driver builds on the remoteproc `avm_wasp` driver by Andreas Böhler
 and Daniel Kestrel; the WASP image support follows the Zappception OpenWrt
-fork. AVM firmware is not included. Hardware facts about the vendor firmware
-were gathered in a separate clean-room process; no AVM code is included or
-copied here.
+fork. `tools/sqfs_be.py` comes from openDECTcell (GPL-2.0-or-later). AVM
+firmware is not included. Hardware facts about the vendor firmware were
+gathered in a separate clean-room process; no AVM code is included or copied
+here.
 
-GPL-2.0-only, see `COPYING`.
+GPL-2.0-only (`tools/sqfs_be.py`: GPL-2.0-or-later), see `COPYING`.

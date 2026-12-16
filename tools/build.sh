@@ -1,10 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Build kmod-avm-wasp with the OpenWrt SDK and stage it in deploy/.
+# Build the host packages (kmod-avm-wasp, avm-wasp, luci-app-avm-wasp) with
+# the OpenWrt SDK for lantiq/xrx200 and copy them to deploy/.
 #
 # Usage: tools/build.sh [path-to-sdk]
-# Default SDK: build/openwrt-sdk-* in this repository (gitignored). The
-# package build writes into the SDK, so use a copy of your own.
+# Default SDK: build/openwrt-sdk-* in this repository (gitignored). The SDK
+# needs the LuCI feed (scripts/feeds update luci; scripts/feeds install
+# luci-base). The package build writes into the SDK, so use a copy of your own.
 set -e
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,34 +18,32 @@ if [ -z "$sdk" ] || [ ! -d "$sdk" ]; then
 	exit 1
 fi
 
-pkgdir="$sdk/package/kmod-avm-wasp"
-mkdir -p "$pkgdir"
-cp -a "$here/kmod/Makefile" "$pkgdir/"
-rm -rf "$pkgdir/src"
-cp -a "$here/kmod/src" "$pkgdir/"
+copy() {
+	rm -rf "$sdk/package/$2"
+	mkdir -p "$sdk/package/$2"
+	cp -a "$here/$1/." "$sdk/package/$2/"
+}
+copy kmod kmod-avm-wasp
+copy host avm-wasp
+copy luci avm-wasp-luci
 
 (
 	cd "$sdk"
-	# select the package (an existing .config does not know it yet)
-	grep -q '^CONFIG_PACKAGE_kmod-avm-wasp=' .config 2>/dev/null ||
-		echo 'CONFIG_PACKAGE_kmod-avm-wasp=m' >> .config
+	# select the packages (an existing .config does not know them yet)
+	for p in kmod-avm-wasp avm-wasp luci-app-avm-wasp; do
+		grep -q "^CONFIG_PACKAGE_$p=" .config 2>/dev/null ||
+			echo "CONFIG_PACKAGE_$p=m" >> .config
+	done
 	make defconfig >/dev/null
-	make package/kmod-avm-wasp/clean >/dev/null 2>&1 || true
-	make package/kmod-avm-wasp/compile V=s
+	make package/kmod-avm-wasp/compile package/avm-wasp/compile \
+		package/avm-wasp-luci/applications/luci-app-avm-wasp/compile
 )
 
-apk=$(ls "$sdk"/bin/targets/lantiq/xrx200/packages/kmod-avm-wasp-*.apk 2>/dev/null | head -1)
-
 mkdir -p "$here/deploy"
-[ -n "$apk" ] && cp -a "$apk" "$here/deploy/"
-# the SDK removes its build directory; take the bare module from the package
-if [ -n "$apk" ]; then
-	x=$(mktemp -d)
-	"$sdk/staging_dir/host/bin/apk" extract --allow-untrusted \
-		--destination "$x" "$apk" >/dev/null
-	cp -a "$x"/lib/modules/*/avm_wasp.ko "$here/deploy/"
-	rm -rf "$x"
-fi
-
-echo "artifacts in $here/deploy:"
+for p in kmod-avm-wasp avm-wasp luci-app-avm-wasp; do
+	# the newest build of each (the SDK keeps older ones)
+	apk=$(ls -t $(find "$sdk/bin" -name "$p-[0-9]*.apk") | head -1)
+	cp -a "$apk" "$here/deploy/"
+done
+echo "packages in $here/deploy:"
 ls -l "$here/deploy"
