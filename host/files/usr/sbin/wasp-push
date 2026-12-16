@@ -3,9 +3,10 @@
 # Push calibration data and the wireless config to the WASP (rpcd "wasp"
 # object) over the non-bridged management link.
 #   wasp-push status      the WASP's answer (JSON)
-#   wasp-push caldata     ath9k EEPROM from urlader
+#   wasp-push caldata     ath9k EEPROM from urlader (2.4 GHz)
+#   wasp-push caldata5g   QCA988x calibration from urlader (5 GHz)
 #   wasp-push wireless    /etc/config/wireless built from /etc/config/wasp
-#   wasp-push all         both
+#   wasp-push all         all three
 #   wasp-push config      only print the wireless config that would be pushed
 
 . /usr/share/libubox/jshn.sh
@@ -46,6 +47,38 @@ push_caldata() {
 	call caldata "$(json_dump)"
 }
 
+# QCA988x calibration for the PCIe radio (5 GHz): 0x844 bytes stored as they
+# are in urlader from 0x199f. Starts with its length (0x0844, little endian),
+# then checksum, version, template, MAC and later "AVM7490_CAL2_..."; the
+# 16 bit words XOR to 0xffff. Nothing is printed unless all of that holds.
+CAL5_OFF=0x199f
+CAL5_LEN=0x844
+
+caldata5g_hex() {
+	local mtd=$(find_mtd_chardev urlader)
+	[ -n "$mtd" ] || return 1
+	hexdump -v -s $CAL5_OFF -n $((CAL5_LEN)) -e '1/1 "%02x\n"' "$mtd" |
+		awk -v len=$((CAL5_LEN)) '
+		{ b[NR] = $1 }
+		END {
+			if (NR != len || b[1] b[2] != sprintf("%02x%02x", len % 256, int(len / 256)))
+				exit 1
+			for (i = 1; i < NR; i += 2)
+				x = xor(x, ("0x" b[i]) + 256 * ("0x" b[i + 1]))
+			if (x != 65535)
+				exit 1
+			for (i = 1; i <= NR; i++)
+				printf "%s", b[i]
+		}'
+}
+
+push_caldata5g() {
+	local hex
+	hex=$(caldata5g_hex) || { echo '{"error":"no valid 5 GHz calibration in urlader"}'; return 1; }
+	json_init; json_add_string hex "$hex"
+	call caldata5g "$(json_dump)"
+}
+
 # a UCI value in single quotes
 q() {
 	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -61,31 +94,32 @@ pick() {
 	echo "$4"
 }
 
-# /etc/config/wireless for the WASP, from section radio '2g' of /etc/config/wasp
-wireless_config() {
+# wifi-device and wifi-iface for one radio: radio_config <section> <radio>
+# <path> <band> <channels> <htmodes> <default htmode>
+radio_config() {
+	local sec=$1 radio=$2 path=$3 band=$4
 	local disabled ssid key enc mode channel htmode txpower
 
-	config_load wasp
-	config_get_bool disabled 2g disabled 1
-	config_get ssid 2g ssid OpenWrt
-	config_get key 2g key
-	enc=$(pick 2g encryption "psk2+ccmp sae-mixed sae" sae-mixed)
-	mode=$(pick 2g mode "bgn gn n" gn)
-	channel=$(pick 2g channel "auto 1 2 3 4 5 6 7 8 9 10 11 12 13" auto)
-	htmode=$(pick 2g htmode "HT20 HT40" HT20)
-	config_get txpower 2g txpower
+	config_get_bool disabled $sec disabled 1
+	config_get ssid $sec ssid OpenWrt
+	config_get key $sec key
+	enc=$(pick $sec encryption "psk2+ccmp sae-mixed sae" sae-mixed)
+	channel=$(pick $sec channel "auto $5" auto)
+	htmode=$(pick $sec htmode "$6" $7)
+	config_get txpower $sec txpower
 	case "$txpower" in ""|*[!0-9]*) txpower= ;; esac
+	[ $band = 2g ] && mode=$(pick $sec mode "bgn gn n" gn)
 
 	# no AP without a usable password
 	[ ${#key} -ge 8 ] && [ ${#key} -le 63 ] || disabled=1
 	[ -n "$ssid" ] || disabled=1
 
 	cat <<-EOF
-	# Pushed by the host (wasp-push), built from its /etc/config/wasp.
-	config wifi-device 'radio0'
+
+	config wifi-device '$radio'
 		option type 'mac80211'
-		option path 'platform/ahb/18100000.wmac'
-		option band '2g'
+		option path '$path'
+		option band '$band'
 		option country 'DE'
 		option channel '$channel'
 		option htmode '$htmode'
@@ -98,14 +132,27 @@ wireless_config() {
 	esac
 	cat <<-EOF
 
-	config wifi-iface 'default_radio0'
-		option device 'radio0'
+	config wifi-iface 'default_$radio'
+		option device '$radio'
 		option network 'lan'
 		option mode 'ap'
 		option ssid $(q "$ssid")
 		option encryption '$enc'
 		option key $(q "$key")
 	EOF
+}
+
+# /etc/config/wireless for the WASP, from the sections radio '2g' and
+# radio '5g' of /etc/config/wasp
+wireless_config() {
+	config_load wasp
+	echo "# Pushed by the host (wasp-push), built from its /etc/config/wasp."
+	radio_config 2g radio0 platform/ahb/18100000.wmac 2g \
+		"1 2 3 4 5 6 7 8 9 10 11 12 13" "HT20 HT40" HT20
+	# DE: 36-64 and 100-140 (52 and up with DFS)
+	radio_config 5g radio1 pci0000:00/0000:00:00.0 5g \
+		"36 40 44 48 52 56 60 64 100 104 108 112 116 120 124 128 132 136 140" \
+		"VHT20 VHT40 VHT80" VHT80
 }
 
 push_wireless() {
@@ -116,9 +163,10 @@ push_wireless() {
 case "${1:-all}" in
 status) call status '{}' ;;
 caldata) push_caldata ;;
+caldata5g) push_caldata5g ;;
 wireless) push_wireless ;;
 config) wireless_config; exit 0 ;;
-all) push_caldata && echo && push_wireless ;;
-*) echo "usage: $0 [status|caldata|wireless|config|all]" >&2; exit 1 ;;
+all) push_caldata; echo; push_caldata5g; echo; push_wireless ;;
+*) echo "usage: $0 [status|caldata|caldata5g|wireless|config|all]" >&2; exit 1 ;;
 esac
 echo

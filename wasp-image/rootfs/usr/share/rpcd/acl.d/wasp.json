@@ -5,7 +5,7 @@
 			"ubus": { "wasp": [ "status" ] }
 		},
 		"write": {
-			"ubus": { "wasp": [ "caldata", "wireless" ] }
+			"ubus": { "wasp": [ "caldata", "caldata5g", "wireless" ] }
 		}
 	}
 }

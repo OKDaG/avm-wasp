@@ -74,6 +74,9 @@ push() {
 	local r
 	r=$($PUSH caldata 2>&1)
 	case "$r" in *'"bound":true'*) ;; *) log "caldata: $r"; state error "calibration data not taken"; return 1 ;; esac
+	# 5 GHz is an addition: without it the 2.4 GHz access point still comes up
+	r=$($PUSH caldata5g 2>&1)
+	case "$r" in *'"bound":true'*) ;; *) log "5 GHz radio not set up: $r" ;; esac
 	r=$($PUSH wireless 2>&1)
 	case "$r" in *'"ok":true'*) ;; *) log "wireless: $r"; state error "wireless settings not taken"; return 1 ;; esac
 	log "WASP set up"

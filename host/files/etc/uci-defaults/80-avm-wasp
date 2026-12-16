@@ -40,6 +40,21 @@ for s in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.name='$br'$/\1/
 done
 uci commit network
 
+# settings of the 5 GHz access point on boxes set up before it came
+if [ -f /etc/config/wasp ] && ! uci -q get wasp.5g >/dev/null; then
+	uci -q batch <<-'UCI'
+	set wasp.5g=radio
+	set wasp.5g.disabled='1'
+	set wasp.5g.ssid='OpenWrt'
+	set wasp.5g.encryption='sae-mixed'
+	set wasp.5g.key=''
+	set wasp.5g.channel='auto'
+	set wasp.5g.htmode='VHT80'
+	set wasp.5g.txpower=''
+	commit wasp
+	UCI
+fi
+
 if ! uci -q get firewall.wasp >/dev/null; then
 	uci -q batch <<-'UCI'
 	set firewall.wasp=zone

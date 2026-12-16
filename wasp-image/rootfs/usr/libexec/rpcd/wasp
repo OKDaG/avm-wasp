@@ -1,22 +1,38 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # rpcd plugin: the host pushes calibration data and the wireless config.
-#   caldata  {hex}     ath9k EEPROM (0x440 bytes as hex), then bind ath9k
-#   wireless {config}  complete /etc/config/wireless, then "wifi reload"
-#   status   {}        what is there, and per AP interface ssid, channel,
-#                      width, txpower and the number of clients
+#   caldata   {hex}     ath9k EEPROM (0x440 bytes as hex), then bind ath9k
+#   caldata5g {hex}     QCA988x calibration (0x844 bytes as hex), then bind
+#                       ath10k to the PCIe radio again so that it uses them
+#   wireless  {config}  complete /etc/config/wireless, then "wifi reload"
+#   status    {}        what is there, and per AP interface band, ssid,
+#                       channel, width, txpower and the number of clients
 
 . /usr/share/libubox/jshn.sh
 
 CAL=/lib/firmware/ath9k-eeprom-ahb-18100000.wmac.bin
 DEV=18100000.wmac
 DRV=/sys/bus/platform/drivers/ath9k
+CAL5=/lib/firmware/ath10k/cal-pci-0000:00:00.0.bin
+PCI5=0000:00:00.0
+DRV5=/sys/bus/pci/drivers/ath10k_pci
 
 reply_error() { json_init; json_add_string error "$1"; json_dump; exit 0; }
 
+# write the hex string $1 as binary file $2
+write_hex() {
+	mkdir -p "${2%/*}"
+	printf "%b" "$(echo "$1" | sed 's/../\\x&/g')" > "$2.tmp" && mv "$2.tmp" "$2"
+}
+
+# the PCIe radio has a wiphy
+phy5() {
+	ls -d /sys/bus/pci/devices/$PCI5/ieee80211/phy* >/dev/null 2>&1
+}
+
 case "$1" in
 list)
-	echo '{ "caldata": { "hex": "str" }, "wireless": { "config": "str" }, "status": { } }'
+	echo '{ "caldata": { "hex": "str" }, "caldata5g": { "hex": "str" }, "wireless": { "config": "str" }, "status": { } }'
 	;;
 call)
 	input=$(cat)
@@ -26,12 +42,26 @@ call)
 		json_get_var hex hex
 		case "$hex" in ""|*[!0-9a-f]*) reply_error "hex expected" ;; esac
 		[ ${#hex} -eq 2176 ] || reply_error "0x440 bytes expected"
-		mkdir -p /lib/firmware
-		printf "%b" "$(echo "$hex" | sed 's/../\\x&/g')" > "$CAL.tmp" &&
-			mv "$CAL.tmp" "$CAL" || reply_error "write failed"
+		write_hex "$hex" "$CAL" || reply_error "write failed"
 		[ -e "$DRV/$DEV" ] || echo "$DEV" > "$DRV/bind" 2>/dev/null
 		json_init
 		json_add_boolean bound "$([ -e "$DRV/$DEV" ] && echo 1 || echo 0)"
+		json_dump
+		;;
+	caldata5g)
+		json_load "$input" || reply_error "bad json"
+		json_get_var hex hex
+		case "$hex" in ""|*[!0-9a-f]*) reply_error "hex expected" ;; esac
+		[ ${#hex} -eq 4232 ] || reply_error "0x844 bytes expected"
+		[ -e /sys/bus/pci/devices/$PCI5 ] || reply_error "no 5 GHz radio on PCIe"
+		write_hex "$hex" "$CAL5" || reply_error "write failed"
+		# ath10k reads the file when it starts the radio: start it again
+		[ -e "$DRV5/$PCI5" ] && echo "$PCI5" > "$DRV5/unbind"
+		echo "$PCI5" > "$DRV5/bind" 2>/dev/null
+		# the firmware boots in the background; "wifi reload" needs the wiphy
+		for i in 1 2 3 4 5 6 7 8; do phy5 && break; sleep 1; done
+		json_init
+		json_add_boolean bound "$(phy5 && echo 1 || echo 0)"
 		json_dump
 		;;
 	wireless)
@@ -47,6 +77,9 @@ call)
 		json_init
 		json_add_boolean caldata "$([ -s "$CAL" ] && echo 1 || echo 0)"
 		json_add_boolean bound "$([ -e "$DRV/$DEV" ] && echo 1 || echo 0)"
+		json_add_boolean pci5g "$([ -e /sys/bus/pci/devices/$PCI5 ] && echo 1 || echo 0)"
+		json_add_boolean caldata5g "$([ -s "$CAL5" ] && echo 1 || echo 0)"
+		json_add_boolean bound5g "$(phy5 && echo 1 || echo 0)"
 		json_add_string phys "$(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ')"
 		json_add_string ifaces "$(iw dev 2>/dev/null | awk '/Interface/{printf "%s ", $2}')"
 		json_add_string uptime "$(cut -d' ' -f1 /proc/uptime)"
@@ -57,8 +90,10 @@ call)
 			echo "$info" | grep -q "type AP" || continue
 			json_add_object
 			json_add_string ifname "$ifc"
+			ch=$(echo "$info" | awk '/channel/{print $2; exit}')
+			json_add_string band "$([ "${ch:-0}" -gt 14 ] && echo 5g || echo 2g)"
 			json_add_string ssid "$(echo "$info" | sed -n 's/^[[:space:]]*ssid //p')"
-			json_add_int channel "$(echo "$info" | awk '/channel/{print $2; exit}')"
+			json_add_int channel "$ch"
 			json_add_string width "$(echo "$info" | sed -n 's/.*width: \([0-9]* MHz\).*/\1/p')"
 			json_add_string txpower "$(echo "$info" | awk '/txpower/{print $2; exit}')"
 			json_add_int clients "$(iw dev "$ifc" station dump 2>/dev/null | grep -c '^Station')"

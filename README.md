@@ -8,7 +8,7 @@ initramfs built for the WASP), and then tells it what to do.
 
 | Box | 2.4 GHz (ath9k, on the SoC) | 5 GHz (QCA988x, PCIe) |
 | --- | --- | --- |
-| FRITZ!Box 7490 | works | not yet (PCIe link) |
+| FRITZ!Box 7490 | works | works (ath10k-ct) |
 | FRITZ!Box 3490 / 5490 | untested | untested |
 
 ## How it works
@@ -21,11 +21,17 @@ initramfs built for the WASP), and then tells it what to do.
   `avm-wasp` boots the WASP, pushes the radio calibration data (read from the
   box's `urlader` partition) and a wireless config built from those settings
   to the WASP's rpcd, and pushes again on every change.
+- 5 GHz: the QCA988x sits on PCIe root complex 0 of the WASP. The netboot
+  firmware has already brought the link up; ath10k gets its calibration data
+  (0x844 bytes from `urlader`, checked by length and checksum) as
+  `cal-pci-0000:00:00.0.bin` and is bound to the radio again. Without valid
+  data or without the radio only the 2.4 GHz access point comes up.
 - It asks the WASP for its state every 30 s, boots it again after three
   missed answers, and lights the `green:wlan` LED while an access point is up.
-- LuCI: **Network > Wireless** shows the state, the settings (on/off, SSID,
-  password, WPA2 / WPA2+WPA3 / WPA3, 802.11b/g/n, g/n or n only, channel,
-  20/40 MHz, transmit power) and the two boot files, with upload buttons.
+- LuCI: **Network > Wireless** shows the state, the settings per band (on/off,
+  SSID, password, WPA2 / WPA2+WPA3 / WPA3, channel, width, transmit power;
+  2.4 GHz also 802.11b/g/n, g/n or n only and 20/40 MHz, 5 GHz 20/40/80 MHz
+  on channels 36-64 and 100-140) and the two boot files, with upload buttons.
 
 ## Boot files
 

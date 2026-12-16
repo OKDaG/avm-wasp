@@ -63,8 +63,11 @@ function statusNode(st) {
 	aps = (st.wasp && st.wasp.aps) || [];
 	if (st.state == 'running' && !aps.length)
 		rows.push([ _('Access point'), _('off') ]);
+	if (st.state == 'running' && st.wasp && st.wasp.pci5g === false)
+		rows.push([ _('5 GHz'), _('radio not found') ]);
 	aps.forEach(function(ap) {
-		rows.push([ _('Access point'), '%s (%s)'.format(ap.ssid, ap.ifname) ]);
+		rows.push([ ap.band == '5g' ? _('Access point 5 GHz') : ap.band == '2g' ? _('Access point 2.4 GHz') : _('Access point'),
+			'%s (%s)'.format(ap.ssid, ap.ifname) ]);
 		rows.push([ _('Channel'), '%s%s'.format(ap.channel, ap.width ? ' / ' + ap.width : '') ]);
 		if (ap.txpower)
 			rows.push([ _('Transmit power'), '%s dBm'.format(ap.txpower) ]);
@@ -190,6 +193,87 @@ function fwNode(fw) {
 	]);
 }
 
+/* DE: 5 GHz channels, from 52 on only after a radar check (DFS) */
+var CHANNELS_5G = [ 36, 40, 44, 48, 52, 56, 60, 64,
+	100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140 ];
+
+/* The settings of one access point (section radio '2g' or radio '5g'). */
+function radioSection(m, band, title) {
+	var s = m.section(form.NamedSection, band, 'radio', title);
+	var o, ch;
+
+	o = s.option(form.Flag, 'disabled', _('Enable'));
+	o.enabled = '0';
+	o.disabled = '1';
+	o.default = '1';
+	o.rmempty = false;
+
+	o = s.option(form.Value, 'ssid', _('Network name (SSID)'));
+	o.datatype = 'maxlength(32)';
+	o.rmempty = false;
+
+	o = s.option(form.ListValue, 'encryption', _('Encryption'));
+	o.value('psk2+ccmp', _('WPA2-PSK'));
+	o.value('sae-mixed', _('WPA2-PSK/WPA3-SAE mixed mode'));
+	o.value('sae', _('WPA3-SAE'));
+	o.default = 'sae-mixed';
+
+	o = s.option(form.Value, 'key', _('Password'),
+		_('8 to 63 characters. Without one the access point stays off.'));
+	o.password = true;
+	o.rmempty = false;
+	o.validate = function(id, v) {
+		if (v.length < 8 || v.length > 63)
+			return _('8 to 63 characters');
+		if (!/^[\x20-\x7e]*$/.test(v))
+			return _('Only printable ASCII characters');
+		return true;
+	};
+
+	if (band == '2g') {
+		o = s.option(form.ListValue, 'mode', _('Mode'),
+			_('Leaving out 802.11b makes the network faster for everyone; 802.11n only also locks out g-only devices.'));
+		o.value('bgn', _('802.11b/g/n'));
+		o.value('gn', _('802.11g/n'));
+		o.value('n', _('802.11n only'));
+		o.default = 'gn';
+
+		o = s.option(form.ListValue, 'channel', _('Channel'));
+		o.value('auto', _('auto'));
+		for (ch = 1; ch <= 13; ch++)
+			o.value(String(ch), '%d (%d MHz)'.format(ch, 2407 + 5 * ch));
+		o.default = 'auto';
+
+		o = s.option(form.ListValue, 'htmode', _('Channel width'),
+			_('40 MHz is faster, but the access point falls back to 20 MHz when it sees other networks nearby.'));
+		o.value('HT20', _('20 MHz'));
+		o.value('HT40', _('40 MHz'));
+		o.default = 'HT20';
+	} else {
+		o = s.option(form.ListValue, 'channel', _('Channel'),
+			_('On channels from 52 on the access point first listens for radar for a minute (on 120 to 128 for ten minutes) and changes the channel when it hears one.'));
+		o.value('auto', _('auto'));
+		CHANNELS_5G.forEach(function(c) {
+			o.value(String(c), (c >= 52 ? '%d (%d MHz, %s)' : '%d (%d MHz)')
+				.format(c, 5000 + 5 * c, _('radar detection')));
+		});
+		o.default = 'auto';
+
+		o = s.option(form.ListValue, 'htmode', _('Channel width'),
+			_('Wider channels are faster; 80 MHz takes four neighbouring channels.'));
+		o.value('VHT20', _('20 MHz'));
+		o.value('VHT40', _('40 MHz'));
+		o.value('VHT80', _('80 MHz'));
+		o.default = 'VHT80';
+	}
+
+	o = s.option(form.ListValue, 'txpower', _('Maximum transmit power'));
+	o.value('', _('as much as allowed'));
+	(band == '2g' ? [ 20, 17, 14, 11, 8, 5, 2 ] : [ 23, 20, 17, 14, 11, 8, 5, 2 ]).forEach(function(p) {
+		o.value(String(p), '%d dBm (%d mW)'.format(p, Math.round(Math.pow(10, p / 10))));
+	});
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([ readStatus(), readFw() ]);
@@ -197,7 +281,7 @@ return view.extend({
 
 	render: function(data) {
 		var st = data[0], fw = data[1];
-		var m, s, o, ch;
+		var m, s, o;
 
 		m = new form.Map('wasp', _('Wireless'),
 			_('The access point of this box runs on its WASP, the second chip with the radios. Changes are sent to it when they are applied; the access point is back after a few seconds.'));
@@ -223,60 +307,8 @@ return view.extend({
 		o.rmempty = false;
 		o.default = '1';
 
-		s = m.section(form.NamedSection, '2g', 'radio', _('2.4 GHz'));
-
-		o = s.option(form.Flag, 'disabled', _('Enable'));
-		o.enabled = '0';
-		o.disabled = '1';
-		o.default = '1';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'ssid', _('Network name (SSID)'));
-		o.datatype = 'maxlength(32)';
-		o.rmempty = false;
-
-		o = s.option(form.ListValue, 'encryption', _('Encryption'));
-		o.value('psk2+ccmp', _('WPA2-PSK'));
-		o.value('sae-mixed', _('WPA2-PSK/WPA3-SAE mixed mode'));
-		o.value('sae', _('WPA3-SAE'));
-		o.default = 'sae-mixed';
-
-		o = s.option(form.Value, 'key', _('Password'),
-			_('8 to 63 characters. Without one the access point stays off.'));
-		o.password = true;
-		o.rmempty = false;
-		o.validate = function(id, v) {
-			if (v.length < 8 || v.length > 63)
-				return _('8 to 63 characters');
-			if (!/^[\x20-\x7e]*$/.test(v))
-				return _('Only printable ASCII characters');
-			return true;
-		};
-
-		o = s.option(form.ListValue, 'mode', _('Mode'),
-			_('Leaving out 802.11b makes the network faster for everyone; 802.11n only also locks out g-only devices.'));
-		o.value('bgn', _('802.11b/g/n'));
-		o.value('gn', _('802.11g/n'));
-		o.value('n', _('802.11n only'));
-		o.default = 'gn';
-
-		o = s.option(form.ListValue, 'channel', _('Channel'));
-		o.value('auto', _('auto'));
-		for (ch = 1; ch <= 13; ch++)
-			o.value(String(ch), '%d (%d MHz)'.format(ch, 2407 + 5 * ch));
-		o.default = 'auto';
-
-		o = s.option(form.ListValue, 'htmode', _('Channel width'),
-			_('40 MHz is faster, but the access point falls back to 20 MHz when it sees other networks nearby.'));
-		o.value('HT20', _('20 MHz'));
-		o.value('HT40', _('40 MHz'));
-		o.default = 'HT20';
-
-		o = s.option(form.ListValue, 'txpower', _('Maximum transmit power'));
-		o.value('', _('as much as allowed'));
-		[ 20, 17, 14, 11, 8, 5, 2 ].forEach(function(p) {
-			o.value(String(p), '%d dBm (%d mW)'.format(p, Math.round(Math.pow(10, p / 10))));
-		});
+		radioSection(m, '2g', _('2.4 GHz'));
+		radioSection(m, '5g', _('5 GHz'));
 
 		s = m.section(form.NamedSection, 'main', 'wasp', _('Boot files'));
 		o = s.option(form.DummyValue, '_fw');

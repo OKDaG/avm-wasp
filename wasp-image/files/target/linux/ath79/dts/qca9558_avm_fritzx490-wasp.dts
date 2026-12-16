@@ -21,17 +21,12 @@
 
 &pcie0 {
 	/*
-	 * 5 GHz radio (QCA988x). Off until the link is brought up on a box
-	 * with a working PCIe path: on the first test box its config space
-	 * access ends in a bus error (PHY register 0x18116cc8 reads 0).
+	 * 5 GHz radio (QCA988x, ath10k). The netboot firmware has already
+	 * brought the link up and the RC out of reset, so the driver keeps
+	 * the link as it is. Calibration data come from the host
+	 * (ath10k/cal-pci-0000:00:00.0.bin).
 	 */
-	status = "disabled";
-
-	wifi@0,0 {
-		compatible = "qcom,ath10k";
-		reg = <0 0 0 0 0>;
-		qca,no-eeprom;
-	};
+	status = "okay";
 };
 
 &eth0 {

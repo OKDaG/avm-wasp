@@ -21,3 +21,17 @@ config radio '2g'
 	option htmode 'HT20'
 	# maximum transmit power in dBm; empty: as much as allowed
 	option txpower ''
+
+config radio '5g'
+	# the access point on 5 GHz is off until it is set up
+	option disabled '1'
+	option ssid 'OpenWrt'
+	# psk2+ccmp (WPA2), sae-mixed (WPA2/WPA3) or sae (WPA3)
+	option encryption 'sae-mixed'
+	option key ''
+	# auto, 36 to 64 or 100 to 140 (from 52 on with radar detection first)
+	option channel 'auto'
+	# VHT20, VHT40 or VHT80
+	option htmode 'VHT80'
+	# maximum transmit power in dBm; empty: as much as allowed
+	option txpower ''
