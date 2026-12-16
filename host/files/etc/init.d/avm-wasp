@@ -3,8 +3,12 @@
 # The WASP (wifi SoC of the FRITZ!Box x490): boot it, push its settings,
 # keep it running (/usr/sbin/wasp-watchd). A change of /etc/config/wasp is
 # pushed at once; main.enabled 0 powers the WASP off.
+#
+# START=96, after opendectcell (95): on a box running openDECTcell, its
+# service configures the DECT FPGA and initialises it before it returns;
+# a WASP booted before that fails once the FPGA is configured.
 
-START=95
+START=96
 STOP=10
 USE_PROCD=1
 
