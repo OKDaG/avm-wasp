@@ -1,0 +1,33 @@
+--- a/target/linux/lantiq/files/arch/mips/boot/dts/lantiq/vr9_avm_fritz7490.dtsi	2026-12-15 13:33:23
++++ b/target/linux/lantiq/files/arch/mips/boot/dts/lantiq/vr9_avm_fritz7490.dtsi	2026-12-15 13:33:23
+@@ -7,6 +7,14 @@
+ / {
+ 	compatible = "avm,fritz7490", "lantiq,xway", "lantiq,vr9";
+ 	model = "AVM FRITZ!Box 7490";
++
++	wasp {
++		compatible = "avm,fritzbox7490-wasp";
++		mdio-device = <&gswip_mdio>;
++		link-interface = <&port5>;
++		reset-gpios = <&gpio 34 GPIO_ACTIVE_HIGH>;
++		power-gpios = <&gpio 5 GPIO_ACTIVE_HIGH>;
++	};
+ };
+ 
+ &aliases {
+@@ -81,4 +89,15 @@
+ 		phy-mode = "internal";
+ 		phy-handle = <&phy13>;
+ 	};
++
++	port5: port@5 {
++		reg = <5>;
++		label = "lan-wasp";
++		phy-mode = "rgmii";
++
++		fixed-link {
++			speed = <1000>;
++			full-duplex;
++		};
++	};
+ };

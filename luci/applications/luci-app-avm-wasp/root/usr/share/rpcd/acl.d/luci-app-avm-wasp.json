@@ -1,0 +1,29 @@
+{
+	"luci-app-avm-wasp": {
+		"description": "Read the WASP's state, change its wireless settings and its boot files",
+		"read": {
+			"file": {
+				"/var/run/avm-wasp/status.json": [ "read" ],
+				"/tmp/run/avm-wasp/status.json": [ "read" ],
+				"/usr/share/avm-wasp/firmware.sh status": [ "exec" ]
+			},
+			"uci": [ "wasp" ]
+		},
+		"write": {
+			"file": {
+				"/etc/init.d/avm-wasp ui_dir": [ "exec" ],
+				"/etc/init.d/avm-wasp restart": [ "exec" ],
+				"/var/run/avm-wasp-ui/avm-wasp-fw-upload.netboot": [ "write" ],
+				"/tmp/run/avm-wasp-ui/avm-wasp-fw-upload.netboot": [ "write" ],
+				"/var/run/avm-wasp-ui/avm-wasp-fw-upload.image": [ "write" ],
+				"/tmp/run/avm-wasp-ui/avm-wasp-fw-upload.image": [ "write" ],
+				"/usr/share/avm-wasp/firmware.sh install netboot /var/run/avm-wasp-ui/avm-wasp-fw-upload.netboot": [ "exec" ],
+				"/usr/share/avm-wasp/firmware.sh install image /var/run/avm-wasp-ui/avm-wasp-fw-upload.image": [ "exec" ],
+				"/usr/share/avm-wasp/firmware.sh delete netboot": [ "exec" ],
+				"/usr/share/avm-wasp/firmware.sh delete image": [ "exec" ]
+			},
+			"cgi-io": [ "upload" ],
+			"uci": [ "wasp" ]
+		}
+	}
+}

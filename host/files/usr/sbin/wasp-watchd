@@ -1,0 +1,121 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Boot the WASP, push its settings, and keep it running (procd service
+# avm-wasp). Every 30 s it asks the WASP for its status:
+# - no answer three times in a row: boot it again and push again
+# - it booted by itself, or lost its calibration data: push again
+# The status goes to /var/run/avm-wasp/status.json for LuCI, and the LED
+# green:wlan is lit while the WASP has an access point up.
+
+. /usr/share/libubox/jshn.sh
+
+DEV=/sys/devices/platform/wasp
+LED=/sys/class/leds/green:wlan
+RUN=/var/run/avm-wasp
+PUSH=/usr/sbin/wasp-push
+IFACE=lan-wasp
+INTERVAL=30
+
+log() { logger -t avm-wasp "$*"; }
+
+led() {
+	[ -d "$LED" ] || return 0
+	echo none > "$LED/trigger"
+	echo "$1" > "$LED/brightness"
+}
+
+# state <word> [detail]: what LuCI shows above the settings
+state() {
+	json_init
+	json_add_string state "$1"
+	json_add_string detail "$2"
+	json_add_int since "$(date +%s)"
+	[ -n "$3" ] && json_add_string wasp "$3"
+	json_dump > "$RUN/status.json.tmp" && mv "$RUN/status.json.tmp" "$RUN/status.json"
+}
+
+answers() {
+	ping -6 -c 1 -W 1 "fe80::2%$IFACE" >/dev/null 2>&1
+}
+
+# power cycle the WASP, load the firmware files, wait for its Linux
+boot() {
+	local i err
+
+	led 0
+	[ -e "$DEV/state" ] || { state error "the WASP driver is not loaded"; return 1; }
+	for f in netboot.fw wasp-image.bin; do
+		[ -s "/lib/firmware/avm-wasp/$f" ] ||
+			{ state nofirmware "$f is missing (upload it on this page)"; return 1; }
+	done
+	ip link set "$IFACE" up
+	state booting
+	echo stop > "$DEV/state"
+	sleep 2
+	if ! err=$(echo start 2>&1 > "$DEV/state"); then
+		log "WASP boot failed: $err"
+		state error "boot failed ($(cat "$DEV/state"))"
+		return 1
+	fi
+	for i in $(seq 60); do
+		answers && break
+		sleep 1
+	done
+	answers || { state error "the WASP booted but does not answer"; return 1; }
+	# rpcd and uhttpd start after the network
+	for i in $(seq 10); do
+		[ -n "$($PUSH status 2>/dev/null)" ] && break
+		sleep 2
+	done
+	push
+}
+
+push() {
+	local r
+	r=$($PUSH caldata 2>&1)
+	case "$r" in *'"bound":true'*) ;; *) log "caldata: $r"; state error "calibration data not taken"; return 1 ;; esac
+	r=$($PUSH wireless 2>&1)
+	case "$r" in *'"ok":true'*) ;; *) log "wireless: $r"; state error "wireless settings not taken"; return 1 ;; esac
+	log "WASP set up"
+	return 0
+}
+
+mkdir -p "$RUN"
+fails=0
+last_up=0
+need_boot=1
+
+while :; do
+	if [ $need_boot = 1 ]; then
+		if boot; then
+			need_boot=0; fails=0; last_up=0
+			sleep 5
+		else
+			sleep $INTERVAL
+			continue
+		fi
+	fi
+
+	r=$($PUSH status 2>/dev/null)
+	aps=
+	if json_load "$r" 2>/dev/null && json_select result 2>/dev/null && json_select 2 2>/dev/null; then
+		fails=0
+		json_get_vars caldata uptime
+		json_select aps 2>/dev/null && { json_get_keys aps; json_select ..; }
+		up=${uptime%%.*}
+		if [ "$caldata" != 1 ] || [ "${up:-0}" -lt "$last_up" ]; then
+			log "WASP lost its settings (rebooted?), pushing again"
+			push
+		fi
+		last_up=${up:-0}
+		[ -n "$aps" ] && led 1 || led 0
+		state running "" "$r"
+	else
+		fails=$((fails + 1))
+		log "WASP does not answer ($fails)"
+		led 0
+		state error "no answer from the WASP ($fails of 3)"
+		[ $fails -ge 3 ] && { log "booting the WASP again"; need_boot=1; continue; }
+	fi
+	sleep $INTERVAL
+done

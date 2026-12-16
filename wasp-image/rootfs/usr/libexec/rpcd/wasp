@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# rpcd plugin: the host pushes calibration data and the wireless config.
+#   caldata  {hex}     ath9k EEPROM (0x440 bytes as hex), then bind ath9k
+#   wireless {config}  complete /etc/config/wireless, then "wifi reload"
+#   status   {}        what is there, and per AP interface ssid, channel,
+#                      width, txpower and the number of clients
+
+. /usr/share/libubox/jshn.sh
+
+CAL=/lib/firmware/ath9k-eeprom-ahb-18100000.wmac.bin
+DEV=18100000.wmac
+DRV=/sys/bus/platform/drivers/ath9k
+
+reply_error() { json_init; json_add_string error "$1"; json_dump; exit 0; }
+
+case "$1" in
+list)
+	echo '{ "caldata": { "hex": "str" }, "wireless": { "config": "str" }, "status": { } }'
+	;;
+call)
+	input=$(cat)
+	case "$2" in
+	caldata)
+		json_load "$input" || reply_error "bad json"
+		json_get_var hex hex
+		case "$hex" in ""|*[!0-9a-f]*) reply_error "hex expected" ;; esac
+		[ ${#hex} -eq 2176 ] || reply_error "0x440 bytes expected"
+		mkdir -p /lib/firmware
+		printf "%b" "$(echo "$hex" | sed 's/../\\x&/g')" > "$CAL.tmp" &&
+			mv "$CAL.tmp" "$CAL" || reply_error "write failed"
+		[ -e "$DRV/$DEV" ] || echo "$DEV" > "$DRV/bind" 2>/dev/null
+		json_init
+		json_add_boolean bound "$([ -e "$DRV/$DEV" ] && echo 1 || echo 0)"
+		json_dump
+		;;
+	wireless)
+		json_load "$input" || reply_error "bad json"
+		json_get_var cfg config
+		[ -n "$cfg" ] || reply_error "config expected"
+		printf "%s\n" "$cfg" > /etc/config/wireless.tmp &&
+			mv /etc/config/wireless.tmp /etc/config/wireless || reply_error "write failed"
+		( sleep 1; wifi reload ) </dev/null >/dev/null 2>&1 &
+		json_init; json_add_boolean ok 1; json_dump
+		;;
+	status)
+		json_init
+		json_add_boolean caldata "$([ -s "$CAL" ] && echo 1 || echo 0)"
+		json_add_boolean bound "$([ -e "$DRV/$DEV" ] && echo 1 || echo 0)"
+		json_add_string phys "$(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ')"
+		json_add_string ifaces "$(iw dev 2>/dev/null | awk '/Interface/{printf "%s ", $2}')"
+		json_add_string uptime "$(cut -d' ' -f1 /proc/uptime)"
+		# per AP interface: what the host shows in its UI and uses for the LED
+		json_add_array aps
+		for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+			info=$(iw dev "$ifc" info 2>/dev/null)
+			echo "$info" | grep -q "type AP" || continue
+			json_add_object
+			json_add_string ifname "$ifc"
+			json_add_string ssid "$(echo "$info" | sed -n 's/^[[:space:]]*ssid //p')"
+			json_add_int channel "$(echo "$info" | awk '/channel/{print $2; exit}')"
+			json_add_string width "$(echo "$info" | sed -n 's/.*width: \([0-9]* MHz\).*/\1/p')"
+			json_add_string txpower "$(echo "$info" | awk '/txpower/{print $2; exit}')"
+			json_add_int clients "$(iw dev "$ifc" station dump 2>/dev/null | grep -c '^Station')"
+			json_close_object
+		done
+		json_close_array
+		json_dump
+		;;
+	esac
+	;;
+esac

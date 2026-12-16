@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Network for the WASP, as FRITZ!OS has it (A-0017):
+# - lan-wasp untagged: management link, IPv6 link-local only (host fe80::1,
+#   WASP fe80::2), own firewall zone, never bridged
+# - lan-wasp.5 (VLAN 5): the wifi clients, bridged into br-lan
+# Only on a box with the WASP port, and only what is not there yet.
+
+[ -d /sys/class/net/lan-wasp ] || exit 0
+
+if ! uci -q get network.waspmgmt >/dev/null; then
+	uci -q batch <<-'UCI'
+	set network.waspmgmt=interface
+	set network.waspmgmt.device='lan-wasp'
+	set network.waspmgmt.proto='static'
+	set network.waspmgmt.ip6addr='fe80::1/64'
+	UCI
+fi
+# the IPv4 helper address of the first test setup
+if [ "$(uci -q get network.waspmgmt.ipaddr)" = 192.168.1.2 ]; then
+	uci -q delete network.waspmgmt.ipaddr
+	uci -q delete network.waspmgmt.netmask
+fi
+
+if ! uci -q get network.wasp_vlan5 >/dev/null; then
+	uci -q batch <<-'UCI'
+	set network.wasp_vlan5=device
+	set network.wasp_vlan5.type='8021q'
+	set network.wasp_vlan5.ifname='lan-wasp'
+	set network.wasp_vlan5.vid='5'
+	set network.wasp_vlan5.name='lan-wasp.5'
+	UCI
+fi
+
+# lan-wasp.5 into the bridge of the lan interface
+br=$(uci -q get network.lan.device)
+for s in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.name='$br'$/\1/p"); do
+	uci -q get "network.$s.ports" | grep -qw 'lan-wasp\.5' ||
+		uci -q add_list "network.$s.ports=lan-wasp.5"
+done
+uci commit network
+
+if ! uci -q get firewall.wasp >/dev/null; then
+	uci -q batch <<-'UCI'
+	set firewall.wasp=zone
+	set firewall.wasp.name='wasp'
+	set firewall.wasp.network='waspmgmt'
+	set firewall.wasp.input='REJECT'
+	set firewall.wasp.output='ACCEPT'
+	set firewall.wasp.forward='REJECT'
+	set firewall.wasp_icmpv6=rule
+	set firewall.wasp_icmpv6.name='Allow-WASP-ICMPv6'
+	set firewall.wasp_icmpv6.src='wasp'
+	set firewall.wasp_icmpv6.proto='icmp'
+	set firewall.wasp_icmpv6.family='ipv6'
+	add_list firewall.wasp_icmpv6.icmp_type='neighbour-solicitation'
+	add_list firewall.wasp_icmpv6.icmp_type='neighbour-advertisement'
+	add_list firewall.wasp_icmpv6.icmp_type='echo-request'
+	add_list firewall.wasp_icmpv6.icmp_type='echo-reply'
+	set firewall.wasp_icmpv6.target='ACCEPT'
+	commit firewall
+	UCI
+fi
+
+exit 0

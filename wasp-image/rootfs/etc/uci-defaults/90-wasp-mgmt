@@ -1,0 +1,14 @@
+# uhttpd serves only ubus (rpcd) on the management link; no TLS, no files
+uci -q batch <<'UCI'
+delete uhttpd.main.listen_https
+set uhttpd.main.listen_http='[::]:80'
+set uhttpd.main.home='/var/empty'
+set uhttpd.main.ubus_prefix='/ubus'
+set uhttpd.main.rfc1918_filter='0'
+delete uhttpd.defaults
+commit uhttpd
+set system.@system[0].hostname='wasp'
+commit system
+UCI
+mkdir -p /var/empty
+exit 0

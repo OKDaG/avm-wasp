@@ -1,0 +1,89 @@
+ath79: add the AVM FRITZ!Box x490 WASP as an initramfs device
+
+The image is booted by the host over its ethernet link (avm_wasp).
+The lzma loader stops the GE0 DMA engines the AVM netboot firmware
+leaves running before the kernel is unpacked.
+
+diff --git a/target/linux/ath79/image/generic.mk b/target/linux/ath79/image/generic.mk
+index c5eb589..2aec007 100644
+--- a/target/linux/ath79/image/generic.mk
++++ b/target/linux/ath79/image/generic.mk
+@@ -26,6 +26,23 @@ define Build/append-md5sum-bin
+ 		xargs echo -ne >> $@
+ endef
+ 
++define Build/avm-wasp-checksum
++	$(STAGING_DIR_HOST)/bin/avm-wasp-checksum \
++		-i "$@" -o "$@.new" -m $(word 1,$(1))
++	mv "$@.new" "$@"
++endef
++
++define Build/avm-wasp-loader
++	rm -rf $@.src
++	$(MAKE) -C lzma-loader \
++		PKG_BUILD_DIR="$@.src" \
++		TARGET_DIR="$(dir $@)" LOADER_NAME="$(notdir $@)" \
++		LZMA_TEXT_START=0x81a00000 LOADADDR=0x80020000 \
++		LOADER_DATA="$@" compile loader.$(LOADER_TYPE)
++	mv "$@.$(LOADER_TYPE)" "$@"
++	rm -rf $@.src
++endef
++
+ define Build/cybertan-trx
+ 	@echo -n '' > $@-empty.bin
+ 	-$(STAGING_DIR_HOST)/bin/trx -o $@.new \
+@@ -609,6 +626,21 @@ define Device/avm_fritzdvbc
+ endef
+ TARGET_DEVICES += avm_fritzdvbc
+ 
++define Device/avm_fritzx490-wasp
++  SOC := qca9558
++  DEVICE_VENDOR := AVM
++  DEVICE_MODEL := FRITZ!Box 3490/5490/7490 WASP (Wireless Assist)
++  KERNEL := kernel-bin | append-dtb | relocate-kernel | lzma-no-dict | \
++	avm-wasp-loader | pad-to 4096 | pad-extra 208 | avm-wasp-checksum x490
++  KERNEL_INITRAMFS := $$(KERNEL)
++  LOADER_TYPE := bin
++  DEVICE_PACKAGES := kmod-ath10k-ct ath10k-firmware-qca988x-ct \
++	-uboot-envtools -swconfig -ppp -ppp-mod-pppoe -dnsmasq \
++	-firewall4 -nftables -kmod-nft-offload -odhcpd-ipv6only -odhcp6c
++  IMAGE_SIZE := 11000k
++endef
++TARGET_DEVICES += avm_fritzx490-wasp
++
+ define Device/belkin_f9x-v2
+   $(Device/loader-okli-uimage)
+   SOC := qca9558
+diff --git a/target/linux/ath79/image/lzma-loader/src/board.c b/target/linux/ath79/image/lzma-loader/src/board.c
+index ffe33cb..46d6421 100644
+--- a/target/linux/ath79/image/lzma-loader/src/board.c
++++ b/target/linux/ath79/image/lzma-loader/src/board.c
+@@ -354,8 +354,28 @@ static inline void nec_aterm_init(void)
+ static inline void nec_aterm_init(void) {}
+ #endif
+ 
++/*
++ * FRITZ!Box x490 WASP: the AVM netboot firmware jumps to us with the GE0
++ * TX/RX DMA engines still running on its own descriptors. Any frame from the
++ * host would then be written into memory that now belongs to the kernel.
++ * Stop both engines before the kernel is unpacked.
++ */
++static void wasp_ge0_dma_stop(void)
++{
++	volatile unsigned int *ge0 = (volatile unsigned int *)0xb9000000;
++	int i;
++
++	ge0[0x180 / 4] = 0;	/* TX_CTRL */
++	ge0[0x18c / 4] = 0;	/* RX_CTRL */
++	for (i = 0; i < 256; i++) {
++		ge0[0x188 / 4] = 1;	/* TX_STATUS: ack "packet sent" */
++		ge0[0x194 / 4] = 1;	/* RX_STATUS: ack "packet received" */
++	}
++}
++
+ void board_init(void)
+ {
++	wasp_ge0_dma_stop();
+ 	tlwr1043nd_init();
+ 	mr18_init();
+ 	huawei_ap_init();

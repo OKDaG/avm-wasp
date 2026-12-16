@@ -1,0 +1,124 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Push calibration data and the wireless config to the WASP (rpcd "wasp"
+# object) over the non-bridged management link.
+#   wasp-push status      the WASP's answer (JSON)
+#   wasp-push caldata     ath9k EEPROM from urlader
+#   wasp-push wireless    /etc/config/wireless built from /etc/config/wasp
+#   wasp-push all         both
+#   wasp-push config      only print the wireless config that would be pushed
+
+. /usr/share/libubox/jshn.sh
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+WASP_URL=${WASP_URL:-http://[fe80::2%lan-wasp]/ubus}
+SID=00000000000000000000000000000000
+
+# call <method> <json-args>
+call() {
+	json_init
+	json_add_string jsonrpc "2.0"
+	json_add_int id 1
+	json_add_string method call
+	json_add_array params
+	json_add_string "" "$SID"
+	json_add_string "" wasp
+	json_add_string "" "$1"
+	json_close_array
+	req=$(json_dump)
+	# splice the argument object into params
+	req="${req%]*}, $2 ] }"
+	uclient-fetch -q -T 10 -O - --post-data="$req" "$WASP_URL"
+}
+
+# ath9k EEPROM for the WASP wmac (2.4 GHz): 0x440 bytes stored byte-reversed in
+# urlader, ending at 0x1995 (starts with version 2/template 2, then macwlan and
+# "AVM7490_CAL1_V7")
+caldata_hex() {
+	local mtd=$(find_mtd_chardev urlader)
+	hexdump -v -s 0x1556 -n $((0x440)) -e '1/1 "%02x\n"' "$mtd" |
+		awk '{ b[NR] = $1 } END { for (i = NR; i > 0; i--) printf "%s", b[i] }'
+}
+
+push_caldata() {
+	json_init; json_add_string hex "$(caldata_hex)"
+	call caldata "$(json_dump)"
+}
+
+# a UCI value in single quotes
+q() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# value of option $2 in section $1 if it is one of the words $3, else $4
+pick() {
+	local v
+	config_get v "$1" "$2"
+	case " $3 " in
+	*" $v "*) [ -n "$v" ] && { echo "$v"; return; } ;;
+	esac
+	echo "$4"
+}
+
+# /etc/config/wireless for the WASP, from section radio '2g' of /etc/config/wasp
+wireless_config() {
+	local disabled ssid key enc mode channel htmode txpower
+
+	config_load wasp
+	config_get_bool disabled 2g disabled 1
+	config_get ssid 2g ssid OpenWrt
+	config_get key 2g key
+	enc=$(pick 2g encryption "psk2+ccmp sae-mixed sae" sae-mixed)
+	mode=$(pick 2g mode "bgn gn n" gn)
+	channel=$(pick 2g channel "auto 1 2 3 4 5 6 7 8 9 10 11 12 13" auto)
+	htmode=$(pick 2g htmode "HT20 HT40" HT20)
+	config_get txpower 2g txpower
+	case "$txpower" in ""|*[!0-9]*) txpower= ;; esac
+
+	# no AP without a usable password
+	[ ${#key} -ge 8 ] && [ ${#key} -le 63 ] || disabled=1
+	[ -n "$ssid" ] || disabled=1
+
+	cat <<-EOF
+	# Pushed by the host (wasp-push), built from its /etc/config/wasp.
+	config wifi-device 'radio0'
+		option type 'mac80211'
+		option path 'platform/ahb/18100000.wmac'
+		option band '2g'
+		option country 'DE'
+		option channel '$channel'
+		option htmode '$htmode'
+		option disabled '$disabled'
+	EOF
+	[ -n "$txpower" ] && printf "\toption txpower '%s'\n" "$txpower"
+	case "$mode" in
+	bgn) printf "\toption legacy_rates '1'\n" ;;
+	n) printf "\toption require_mode 'n'\n" ;;
+	esac
+	cat <<-EOF
+
+	config wifi-iface 'default_radio0'
+		option device 'radio0'
+		option network 'lan'
+		option mode 'ap'
+		option ssid $(q "$ssid")
+		option encryption '$enc'
+		option key $(q "$key")
+	EOF
+}
+
+push_wireless() {
+	json_init; json_add_string config "$(wireless_config)"
+	call wireless "$(json_dump)"
+}
+
+case "${1:-all}" in
+status) call status '{}' ;;
+caldata) push_caldata ;;
+wireless) push_wireless ;;
+config) wireless_config; exit 0 ;;
+all) push_caldata && echo && push_wireless ;;
+*) echo "usage: $0 [status|caldata|wireless|config|all]" >&2; exit 1 ;;
+esac
+echo

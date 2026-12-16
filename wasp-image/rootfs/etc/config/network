@@ -1,0 +1,28 @@
+# WASP network, mirroring FRITZ!OS (A-0017):
+# - eth0 untagged: management link to the host only, never bridged
+# - eth0.5 tagged: wifi payload, bridged with the wifi interfaces; no address
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config device
+	option name 'eth0'
+	option macaddr 'ba:db:ad:c0:ff:ee'
+
+config interface 'mgmt'
+	option device 'eth0'
+	option proto 'static'
+	option ip6addr 'fe80::2/64'
+
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth0.5'
+	option ipv6 '0'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'none'

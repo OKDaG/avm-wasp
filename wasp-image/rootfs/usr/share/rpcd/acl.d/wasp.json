@@ -1,0 +1,11 @@
+{
+	"unauthenticated": {
+		"description": "WASP management by the FRITZ!Box host over the non-bridged link",
+		"read": {
+			"ubus": { "wasp": [ "status" ] }
+		},
+		"write": {
+			"ubus": { "wasp": [ "caldata", "wireless" ] }
+		}
+	}
+}

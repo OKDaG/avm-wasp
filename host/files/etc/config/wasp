@@ -1,0 +1,23 @@
+# Settings of the WASP (the wifi SoC of the FRITZ!Box x490), read by
+# /etc/init.d/avm-wasp and pushed to the WASP by /usr/sbin/wasp-push.
+# LuCI: Network > Wireless.
+
+config wasp 'main'
+	# boot the WASP and keep it running (0: WASP powered off)
+	option enabled '1'
+
+config radio '2g'
+	# the access point on 2.4 GHz is off until it is set up
+	option disabled '1'
+	option ssid 'OpenWrt'
+	# psk2+ccmp (WPA2), sae-mixed (WPA2/WPA3) or sae (WPA3)
+	option encryption 'sae-mixed'
+	option key ''
+	# bgn (802.11b/g/n), gn (802.11g/n) or n (802.11n only)
+	option mode 'gn'
+	# auto or 1 to 13
+	option channel 'auto'
+	# HT20 or HT40
+	option htmode 'HT20'
+	# maximum transmit power in dBm; empty: as much as allowed
+	option txpower ''

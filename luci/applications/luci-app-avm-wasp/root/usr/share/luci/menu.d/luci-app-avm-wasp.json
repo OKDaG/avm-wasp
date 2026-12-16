@@ -1,0 +1,13 @@
+{
+	"admin/network/avm-wasp": {
+		"title": "Wireless",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "avm-wasp/wireless"
+		},
+		"depends": {
+			"acl": [ "luci-app-avm-wasp" ]
+		}
+	}
+}

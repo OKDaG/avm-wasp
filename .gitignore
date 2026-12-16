@@ -1,0 +1,28 @@
+# kbuild output
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.*.cmd
+Module.symvers
+modules.order
+built-in.a
+.tmp_versions/
+
+# SDK and staged build output
+build/
+deploy/
+*.apk
+
+# editor cruft
+*.swp
+*~
+
+# host binaries of the debug tools (build them with the SDK toolchain)
+tools/dbg/u6
+tools/dbg/urecv
+tools/dbg/wrecv
+
+# local build logs
+build-logs/

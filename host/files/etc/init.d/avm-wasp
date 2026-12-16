@@ -1,0 +1,64 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# The WASP (wifi SoC of the FRITZ!Box x490): boot it, push its settings,
+# keep it running (/usr/sbin/wasp-watchd). A change of /etc/config/wasp is
+# pushed at once; main.enabled 0 powers the WASP off.
+
+START=95
+STOP=10
+USE_PROCD=1
+
+extra_command "ui_dir" "Make the root-only directory LuCI uploads firmware files to"
+
+DEV=/sys/devices/platform/wasp
+LED=/sys/class/leds/green:wlan
+RUN=/var/run/avm-wasp
+UI_DIR=/var/run/avm-wasp-ui
+
+wasp_enabled() {
+	local e
+	config_load wasp
+	config_get_bool e main enabled 1
+	[ "$e" = 1 ]
+}
+
+start_service() {
+	ui_dir
+	wasp_enabled || { wasp_off "switched off"; return 0; }
+	procd_open_instance
+	procd_set_param command /usr/sbin/wasp-watchd
+	procd_set_param respawn 3600 5 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	wasp_off "stopped"
+}
+
+reload_service() {
+	if ! wasp_enabled; then
+		stop
+		return 0
+	fi
+	if [ "$(cat "$DEV/state" 2>/dev/null)" = running ]; then
+		/usr/sbin/wasp-push wireless >/dev/null 2>&1 ||
+			logger -t avm-wasp "settings not pushed, the WASP does not answer"
+	fi
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger wasp
+}
+
+wasp_off() {
+	[ -e "$DEV/state" ] && echo stop > "$DEV/state"
+	[ -d "$LED" ] && { echo none > "$LED/trigger"; echo 0 > "$LED/brightness"; }
+	mkdir -p "$RUN"
+	printf '{"state":"off","detail":"%s"}\n' "$1" > "$RUN/status.json"
+}
+
+ui_dir() {
+	mkdir -p "$UI_DIR" && chmod 700 "$UI_DIR"
+}
