@@ -221,7 +221,7 @@ data; the saved copies of step 5 are a reserve.
 | the WASP's own kernel and system log | `wasp-push log` |
 | `boot file missing` | `/lib/firmware/avm-wasp/netboot.fw` and `wasp-image.bin` |
 | `the WASP booted but does not answer` | `ip -6 addr show lan-wasp` must have `fe80::1`; else `service network reload` |
-| `5 GHz radio not set up: no 5 GHz radio on PCIe`, or the WASP stops answering | is openDECTcell running? See [known issues](#known-issues) |
+| `5 GHz radio not set up: no 5 GHz radio on PCIe`, or the WASP stops answering | is an openDECTcell without the FPGA init running? See [known issues](#known-issues) |
 
 The service asks the WASP every 30 s, boots it again after three missed
 answers and pushes the settings again; a first boot that gets no answer is
@@ -229,16 +229,20 @@ repeated by itself.
 
 ## Known issues
 
-- **openDECTcell 0.3.7 and the WASP do not run together yet.** On the 7490,
-  openDECTcell loads the FPGA on the PCM bus. FRITZ!OS sends that FPGA a set
-  of register commands right after loading it and keeps idle PCM frames
-  running from then on; openDECTcell 0.3.7 does neither. An FPGA left like
-  that stops the WASP: it no longer answers, or it comes back without 5 GHz
-  (`wasp-push log | grep ar724x` shows `PCIe link is down`). With the
-  FRITZ!OS sequence rebuilt by hand, WASP, 2.4 and 5 GHz ran next to the
-  loaded FPGA on the test box. Until openDECTcell does this itself, keep it
-  disabled (`service opendectcell disable`) and reboot the box once if it
-  ran.
+- **DECT next to the WASP needs openDECTcell with the 7490 FPGA init.** On
+  the 7490, openDECTcell loads an FPGA on the PCM bus. FRITZ!OS sends that
+  FPGA a set of register commands right after loading it and keeps idle PCM
+  frames running from then on. An FPGA left without them stops the WASP: it
+  no longer answers, or it comes back without 5 GHz (`wasp-push log | grep
+  ar724x` shows `PCIe link is down`). The init is in openDECTcell
+  [PR #20](https://github.com/openDECTcell/opendectcell/pull/20) with
+  kmod-lantiq-tdm-pcm
+  [PR #2](https://github.com/openDECTcell/kmod-lantiq-tdm-pcm/pull/2); with
+  both, DECT and 2.4/5 GHz run together on the test box, over box reboots
+  and restarts of either service. avm-wasp starts after openDECTcell
+  (START=96), so the WASP boots once the FPGA is set up. An openDECTcell
+  without these changes has to stay disabled (`service opendectcell
+  disable`, then reboot the box).
 - A WASP boot sometimes gets no answer and is repeated by the service
   (seen after box boots and after restarts); the access points then come up
   three to six minutes later.
