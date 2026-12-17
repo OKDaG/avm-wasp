@@ -27,14 +27,17 @@
 #include <linux/etherdevice.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/if_bridge.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
+#include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/of_mdio.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
@@ -51,6 +54,16 @@
 #define WASP_WAIT_SLEEP_US_LOW		50000
 #define WASP_WAIT_SLEEP_US		100000
 #define WASP_POLL_SLEEP_US		200
+
+/*
+ * GSWIP (Lantiq VR9 switch) registers, as 32-bit word offsets the way
+ * drivers/net/dsa/lantiq_gswip.h counts them (Linux 6.12)
+ */
+#define GSWIP_VERSION			0x013
+#define  GSWIP_VERSION_2_0		0x100
+#define  GSWIP_VERSION_2_1		0x021
+#define GSWIP_PCE_DEFPVID(p)		(0x486 + ((p) * 0xA))
+#define GSWIP_MAX_PORTS			7
 
 #define WASP_RESP_OK			0x0002
 #define WASP_RESP_READY_TO_START	0x0202
@@ -514,6 +527,65 @@ static int avm_wasp_netboot_load_firmware(struct avm_wasp *avmwasp)
 }
 
 /*
+ * Keep the switch from forwarding between the WASP's port and the LAN ports.
+ *
+ * The WASP's port is a standalone DSA port (management untagged, the wifi
+ * clients on VLAN 5, bridged by the host in software). For a standalone
+ * port the GSWIP driver of Linux 6.12 writes an isolating VLAN entry (index
+ * port + 1: the port and the CPU port only, a FID of its own) but leaves
+ * the port's default VLAN index (PCE_DEFPVID) at 0, so on GSWIP 2.0/2.1 the
+ * port is still classified into the forwarding domain of the bridged LAN
+ * ports. The switch then sends frames between the WASP and a LAN port
+ * directly, past the host and without the VLAN 5 tag the other side
+ * expects, and they are lost: wifi clients get a few hundred kbit/s.
+ * Pointing the port at its own entry gives it the isolation the driver
+ * meant it to have. Only for a standalone port still at index 0 (a bridged
+ * port is the driver's business), and only on GSWIP 2.0/2.1, where the
+ * register is an index (2.2 and later hold a VID there).
+ */
+static void avm_wasp_isolate_port(struct avm_wasp *avmwasp,
+				  struct net_device *netdev)
+{
+	struct device *dev = &avmwasp->pdev->dev;
+	struct device_node *port_np = netdev->dev.of_node;
+	struct device_node *ports_np, *switch_np;
+	void __iomem *base, *reg;
+	struct resource res;
+	u32 port, version;
+
+	if (!port_np || netif_is_bridge_port(netdev) ||
+	    of_property_read_u32(port_np, "reg", &port) ||
+	    port >= GSWIP_MAX_PORTS)
+		return;
+
+	ports_np = of_get_parent(port_np);
+	switch_np = ports_np ? of_get_parent(ports_np) : NULL;
+	of_node_put(ports_np);
+	if (!switch_np)
+		return;
+	if (!of_device_is_compatible(switch_np, "lantiq,xrx200-gswip") ||
+	    of_address_to_resource(switch_np, 0, &res) ||
+	    resource_size(&res) < (GSWIP_PCE_DEFPVID(port) + 1) * 4)
+		goto out;
+
+	base = ioremap(res.start, resource_size(&res));
+	if (!base)
+		goto out;
+
+	version = __raw_readl(base + GSWIP_VERSION * 4) & 0xffff;
+	reg = base + GSWIP_PCE_DEFPVID(port) * 4;
+	if ((version == GSWIP_VERSION_2_0 || version == GSWIP_VERSION_2_1) &&
+	    __raw_readl(reg) == 0) {
+		__raw_writel(port + 1, reg);
+		dev_info(dev, "switch port %u isolated (default VLAN index %u)\n",
+			 port, port + 1);
+	}
+	iounmap(base);
+out:
+	of_node_put(switch_np);
+}
+
+/*
  * Send the initramfs image with raw ethernet frames once the network boot
  * firmware runs: it announces itself with a discover frame and acknowledges
  * every data frame. The first frame carries the load address in front of
@@ -546,6 +618,7 @@ static int avm_wasp_load_initramfs_image(struct avm_wasp *avmwasp)
 		dev_err(dev, "net device %s not found\n", avmwasp->loader_port);
 		return -ENODEV;
 	}
+	avm_wasp_isolate_port(avmwasp, netdev);
 	flags = dev_get_flags(netdev);
 	ether_addr_copy(own_mac, netdev->dev_addr);
 	send_socket_address.sll_ifindex = netdev->ifindex;

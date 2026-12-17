@@ -266,6 +266,14 @@ repeated by itself.
   (0x844 bytes from `urlader`, checked by length and checksum) as
   `cal-pci-0000:00:00.0.bin` and is bound to the radio again. Without valid
   data or without the radio only the 2.4 GHz access point comes up.
+- The switch must not forward between the WASP's port and the LAN ports by
+  itself: frames would skip the host and lose or keep the VLAN 5 tag the
+  other side expects. The GSWIP driver of Linux 6.12 gives a standalone port
+  its own forwarding domain but does not point the port at it (GSWIP 2.0 and
+  2.1); `kmod-avm-wasp` does that when it boots the WASP
+  (`switch port 5 isolated` in the kernel log). Without it, wifi clients got
+  under 1 Mbit/s down and 2 Mbit/s up on the test box; with it, about 90/65
+  Mbit/s through the host to the internet.
 - It asks the WASP for its state every 30 s, boots it again after three
   missed answers, and lights the `green:wlan` LED while an access point is up.
 - LuCI: **Network > Wireless** shows the state, the settings per band (on/off,
