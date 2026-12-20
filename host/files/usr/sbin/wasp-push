@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Push calibration data and the wireless config to the WASP (rpcd "wasp"
-# object) over the non-bridged management link.
+# object) over the management link (VLAN 4094, apart from the LAN).
 #   wasp-push status      the WASP's answer (JSON)
 #   wasp-push log         the WASP's kernel log, then its system log
 #   wasp-push caldata     ath9k EEPROM from urlader (2.4 GHz)
@@ -14,7 +14,11 @@
 . /lib/functions.sh
 . /lib/functions/system.sh
 
-WASP_URL=${WASP_URL:-http://[fe80::2%lan-wasp]/ubus}
+# the management link: interface waspmgmt (br-lan.4094), or the WASP port
+# itself until the network has taken that layout
+MGMT=$(uci -q get network.waspmgmt.device)
+[ -n "$MGMT" ] && [ -d "/sys/class/net/$MGMT" ] || MGMT=lan-wasp
+WASP_URL=${WASP_URL:-http://[fe80::2%$MGMT]/ubus}
 SID=00000000000000000000000000000000
 
 # call <method> <json-args>

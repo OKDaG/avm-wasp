@@ -164,8 +164,9 @@ ssh root@192.168.1.1 reboot
 ```
 
 The packages need nothing beyond the official image, so no internet
-connection is needed. The reboot brings up the WASP's network (`lan-wasp`,
-VLAN 5 in `br-lan`), which the installation configured. Instead of `scp` the
+connection is needed. The reboot brings up the WASP's network (`br-lan`
+filtering VLANs, see [How it works](#how-it-works)), which the installation
+configured. Instead of `scp` the
 two boot files can also be uploaded on the LuCI page.
 
 ### 8. Switch on wifi
@@ -203,7 +204,9 @@ its IPv6 link-local address still reaches it directly from the PC.
   Install the three packages again afterwards (step 7).
 - **avm-wasp**: install the new packages with `apk add --allow-untrusted`,
   and copy a new `wasp-image.bin` to `/lib/firmware/avm-wasp/`, then
-  `service avm-wasp restart`.
+  `service avm-wasp restart`. From 0.4 or older: the installation moves the
+  network to the VLAN layout of [How it works](#how-it-works); reboot the box
+  once afterwards.
 
 ## Back to FRITZ!OS
 
@@ -220,7 +223,7 @@ data; the saved copies of step 5 are a reserve.
 | what the service did | `logread -e avm-wasp` |
 | the WASP's own kernel and system log | `wasp-push log` |
 | `boot file missing` | `/lib/firmware/avm-wasp/netboot.fw` and `wasp-image.bin` |
-| `the WASP booted but does not answer` | `ip -6 addr show lan-wasp` must have `fe80::1`; else `service network reload` |
+| `the WASP booted but does not answer` | `ip -6 addr show br-lan.4094` must have `fe80::1`, and `bridge vlan show` must list `lan-wasp` with VLAN 5 and 4094 (PVID); else reboot |
 | `5 GHz radio not set up: no 5 GHz radio on PCIe`, or the WASP stops answering | is an openDECTcell without the FPGA init running? See [known issues](#known-issues) |
 
 The service asks the WASP every 30 s, boots it again after three missed
@@ -253,10 +256,26 @@ repeated by itself.
 
 ## How it works
 
-- `lan-wasp` (GSWIP port 5) is the link to the WASP. Untagged it is a
-  management link with IPv6 link-local addresses only (host `fe80::1`,
-  WASP `fe80::2`), in a firewall zone of its own and never bridged.
-  VLAN 5 on the same port carries the wifi clients and is a port of `br-lan`.
+- `lan-wasp` (GSWIP port 5) is the link to the WASP. The WASP sends its
+  management link untagged and its wifi clients on VLAN 5, as FRITZ!OS does.
+  On the host `lan-wasp` is a port of `br-lan`, and `br-lan` filters VLANs,
+  so the switch forwards between the wifi clients and the LAN ports itself,
+  without the host's CPU:
+  - VLAN 5 is the LAN: `lan1`-`lan4` untagged, `lan-wasp` tagged; the `lan`
+    interface sits on `br-lan.5`.
+  - VLAN 4094 is the management link: `lan-wasp` untagged and nothing else,
+    so the switch keeps it apart from the LAN. Interface `waspmgmt` on
+    `br-lan.4094`, IPv6 link-local only (host `fe80::1`, WASP `fe80::2`),
+    firewall zone of its own.
+
+  On the test box a 5 GHz client got about 230-240 Mbit/s down and
+  250-320 Mbit/s up to the internet this way; bridged in software by the
+  host it was about 90/65.
+
+  The package sets this up and moves boxes over from the earlier layout
+  (`lan-wasp.5` bridged in software). A `br-lan` that already filters VLANs
+  without a VLAN 5 is left alone (logged): add `lan-wasp:t` to the LAN's
+  VLAN and a VLAN 4094 with `lan-wasp:u*` by hand.
 - The settings live on the host in `/etc/config/wasp`. The service
   `avm-wasp` boots the WASP, pushes the radio calibration data (read from the
   box's `urlader` partition) and a wireless config built from those settings
@@ -266,14 +285,13 @@ repeated by itself.
   (0x844 bytes from `urlader`, checked by length and checksum) as
   `cal-pci-0000:00:00.0.bin` and is bound to the radio again. Without valid
   data or without the radio only the 2.4 GHz access point comes up.
-- The switch must not forward between the WASP's port and the LAN ports by
-  itself: frames would skip the host and lose or keep the VLAN 5 tag the
-  other side expects. The GSWIP driver of Linux 6.12 gives a standalone port
-  its own forwarding domain but does not point the port at it (GSWIP 2.0 and
-  2.1); `kmod-avm-wasp` does that when it boots the WASP
-  (`switch port 5 isolated` in the kernel log). Without it, wifi clients got
-  under 1 Mbit/s down and 2 Mbit/s up on the test box; with it, about 90/65
-  Mbit/s through the host to the internet.
+- Only where `lan-wasp` stays a standalone port (a bridge set up by hand
+  without it): the GSWIP driver of Linux 6.12 gives such a port its own
+  forwarding domain but does not point the port at it (GSWIP 2.0 and 2.1),
+  and the switch then forwards frames between the WASP and the LAN ports
+  past the host, with the wrong VLAN tagging (wifi clients got under
+  1 Mbit/s). `kmod-avm-wasp` points the port at it when it boots the WASP
+  (`switch port 5 isolated` in the kernel log).
 - It asks the WASP for its state every 30 s, boots it again after three
   missed answers, and lights the `green:wlan` LED while an access point is up.
 - LuCI: **Network > Wireless** shows the state, the settings per band (on/off,

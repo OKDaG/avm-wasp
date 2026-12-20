@@ -1,43 +1,90 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Network for the WASP, as FRITZ!OS has it (A-0017):
-# - lan-wasp untagged: management link, IPv6 link-local only (host fe80::1,
-#   WASP fe80::2), own firewall zone, never bridged
-# - lan-wasp.5 (VLAN 5): the wifi clients, bridged into br-lan
-# Only on a box with the WASP port, and only what is not there yet.
+# Network for the WASP. The WASP sends its management link untagged and its
+# wifi clients on VLAN 5, as FRITZ!OS has it (A-0017). On the host the WASP
+# port lan-wasp is a port of the lan bridge, and the bridge filters VLANs, so
+# the switch forwards between the wifi clients and the LAN ports itself:
+# - VLAN 5 is the LAN: lan1-lan4 untagged, lan-wasp tagged; lan on br-lan.5
+# - VLAN 4094 is the management link: lan-wasp untagged, nothing else, so the
+#   switch keeps it apart; interface waspmgmt on br-lan.4094 with IPv6
+#   link-local only (host fe80::1, WASP fe80::2), firewall zone of its own
+# Boxes set up before (lan-wasp.5 as a software VLAN port of a bridge
+# without VLAN filtering) are moved over. A bridge that already filters
+# VLANs without a VLAN 5 is the owner's own setup and is left alone.
+# The bridge takes the new layout at the next reboot or network restart.
 
 [ -d /sys/class/net/lan-wasp ] || exit 0
+
+lan_dev=$(uci -q get network.lan.device)
+br=${lan_dev%%.*}
+sec=
+[ -n "$br" ] && sec=$(uci -q show network |
+	sed -n "s/^network\.\([^.=]*\)\.name='$br'\$/\1/p" | head -n 1)
+[ -n "$sec" ] && [ "$(uci -q get "network.$sec.type")" = bridge ] || sec=
+
+# bridge-vlan section of the bridge for VLAN <vid>, or any of them without
+# an argument
+bridge_vlan() {
+	local s
+	for s in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)=bridge-vlan\$/\1/p"); do
+		[ "$(uci -q get "network.$s.device")" = "$br" ] || continue
+		[ -z "$1" ] || [ "$(uci -q get "network.$s.vlan")" = "$1" ] &&
+			{ echo "$s"; return 0; }
+	done
+	return 1
+}
+
+mgmt_dev=lan-wasp
+if [ -n "$sec" ]; then
+	# the earlier layout
+	uci -q del_list "network.$sec.ports=lan-wasp.5"
+	uci -q delete network.wasp_vlan5
+	ports=$(uci -q get "network.$sec.ports")
+	case " $ports " in
+	*" lan-wasp "*) ;;
+	*) uci add_list "network.$sec.ports=lan-wasp" ;;
+	esac
+
+	if v=$(bridge_vlan 5); then
+		uci -q get "network.$v.ports" | grep -q 'lan-wasp:' ||
+			uci add_list "network.$v.ports=lan-wasp:t"
+	elif bridge_vlan >/dev/null; then
+		logger -t avm-wasp "$br filters VLANs but has no VLAN 5: put lan-wasp" \
+			"into the LAN's VLAN as tagged member 5 by hand"
+	else
+		uci set network.lan_vlan5=bridge-vlan
+		uci set network.lan_vlan5.device="$br"
+		uci set network.lan_vlan5.vlan='5'
+		for p in $ports; do
+			case $p in lan-wasp|lan-wasp.*) continue ;; esac
+			uci add_list "network.lan_vlan5.ports=$p:u*"
+		done
+		uci add_list network.lan_vlan5.ports='lan-wasp:t'
+		uci set network.lan.device="$br.5"
+	fi
+
+	if ! bridge_vlan 4094 >/dev/null; then
+		uci set network.wasp_mgmt=bridge-vlan
+		uci set network.wasp_mgmt.device="$br"
+		uci set network.wasp_mgmt.vlan='4094'
+		uci add_list network.wasp_mgmt.ports='lan-wasp:u*'
+	fi
+	mgmt_dev="$br.4094"
+fi
 
 if ! uci -q get network.waspmgmt >/dev/null; then
 	uci -q batch <<-'UCI'
 	set network.waspmgmt=interface
-	set network.waspmgmt.device='lan-wasp'
 	set network.waspmgmt.proto='static'
 	set network.waspmgmt.ip6addr='fe80::1/64'
 	UCI
 fi
+uci set network.waspmgmt.device="$mgmt_dev"
 # the IPv4 helper address of the first test setup
 if [ "$(uci -q get network.waspmgmt.ipaddr)" = 192.168.1.2 ]; then
 	uci -q delete network.waspmgmt.ipaddr
 	uci -q delete network.waspmgmt.netmask
 fi
-
-if ! uci -q get network.wasp_vlan5 >/dev/null; then
-	uci -q batch <<-'UCI'
-	set network.wasp_vlan5=device
-	set network.wasp_vlan5.type='8021q'
-	set network.wasp_vlan5.ifname='lan-wasp'
-	set network.wasp_vlan5.vid='5'
-	set network.wasp_vlan5.name='lan-wasp.5'
-	UCI
-fi
-
-# lan-wasp.5 into the bridge of the lan interface
-br=$(uci -q get network.lan.device)
-for s in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.name='$br'$/\1/p"); do
-	uci -q get "network.$s.ports" | grep -qw 'lan-wasp\.5' ||
-		uci -q add_list "network.$s.ports=lan-wasp.5"
-done
 uci commit network
 
 # settings of the 5 GHz access point on boxes set up before it came
