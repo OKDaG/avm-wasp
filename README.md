@@ -196,6 +196,33 @@ uci commit; /etc/init.d/odhcpd disable; reboot
 Then plug it into your network; it gets an address from your router, and
 its IPv6 link-local address still reaches it directly from the PC.
 
+### CAP of a RouterOS CAPsMAN (experimental)
+
+Instead of its own access points the WASP can be a CAP of a MikroTik
+RouterOS 7 CAPsMAN (the `wifi` package, CAPsMAN v2). It runs
+[capagent](https://github.com/DarkNikGr/openwrt-capsman-v2-client): the
+manager hands out SSIDs, channels and security, and does the WPA handshake
+itself; the WASP sends the clients' traffic into the LAN (datapath without
+VLAN, traffic processed on the CAP).
+
+```sh
+uci set wasp.capsman.enabled=1
+uci set wasp.capsman.manager=192.168.88.1   # empty: discovery on the LAN
+uci commit wasp; wasp-push wireless
+```
+
+or **Network > Wireless > CAPsMAN** in LuCI. The WASP then takes an address
+by DHCP on the LAN. It joins without a certificate (it keeps nothing over a
+reboot); the manager must not require one (`require-peer-certificate=no`).
+The local access point settings are not used while CAPsMAN is on.
+
+The manager must give the WASP a configuration with a fixed
+`channel.frequency` per radio: the channel scan that CAPsMAN asks for
+otherwise is not implemented, and the radio stays in "selecting channel"
+(or "no available channels"). The radios offer 2.4 GHz `2ghz-g`/`2ghz-n`
+and 5 GHz `5ghz-a`/`5ghz-n`/`5ghz-ac`; provisioning rules for `ax` do not
+match them.
+
 ## Updating
 
 - **OpenWrt**: always flash an image made with `tools/mk-wasp-sysupgrade.sh`
@@ -340,7 +367,11 @@ sysupgrade):
 
 The boot driver builds on the remoteproc `avm_wasp` driver by Andreas Böhler
 and Daniel Kestrel; the WASP image support follows the Zappception OpenWrt
-fork. `tools/sqfs_be.py` comes from openDECTcell (GPL-2.0-or-later). AVM
+fork. `tools/sqfs_be.py` comes from openDECTcell (GPL-2.0-or-later). The
+CAPsMAN mode uses capagent and the hostapd patches of
+[openwrt-capsman-v2-client](https://github.com/DarkNikGr/openwrt-capsman-v2-client)
+(MIT, see `LICENSES/MIT-openwrt-capsman-v2-client.txt`); the patches in
+`wasp-image/patches/hostapd` are rebased onto OpenWrt 25.12's hostapd. AVM
 firmware is not included. Hardware facts about the vendor firmware were
 gathered in a separate clean-room process; no AVM code is included or copied
 here.

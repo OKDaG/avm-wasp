@@ -226,8 +226,9 @@ case "${1:-all}" in
 status) call status '{}' ;;
 log)
 	json_load "$(call log '{}')" && json_select result && json_select 2 || exit 1
-	json_get_var k kernel; json_get_var l system
+	json_get_var k kernel; json_get_var l system; json_get_var v vap
 	printf '%s\n--- system log ---\n%s\n' "$k" "$l"
+	[ -n "$v" ] && printf -- '--- hostapd (CAPsMAN) ---\n%s\n' "$v"
 	exit 0 ;;
 caldata) push_caldata ;;
 caldata5g) push_caldata5g ;;

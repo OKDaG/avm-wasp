@@ -37,6 +37,8 @@ for p in /tmp/extra/package/*; do
 done
 rm -f package/network/services/hostapd/patches/999*.patch
 cp /tmp/extra/patches/hostapd/*.patch package/network/services/hostapd/patches/
+grep -q '^CONFIG_EXTERNAL_RSN_AUTH=y' package/network/services/hostapd/files/hostapd-full.config ||
+	echo CONFIG_EXTERNAL_RSN_AUTH=y >> package/network/services/hostapd/files/hostapd-full.config
 cp /cfg/config.seed .config
 # rootfs overlay (wasp-image/rootfs, packed by tools/mk-k3s-build.py)
 rm -rf files && mkdir files

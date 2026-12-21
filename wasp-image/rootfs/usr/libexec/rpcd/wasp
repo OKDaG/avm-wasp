@@ -7,7 +7,8 @@
 #   wireless  {config}  complete /etc/config/wireless, then "wifi reload"
 #   status    {}        what is there, and per AP interface band, ssid,
 #                       channel, width, txpower and the number of clients
-#   log       {}        the WASP's kernel and system log (it has no shell)
+#   log       {}        the WASP's kernel and system log and the logs of
+#                       capagent's hostapd instances (it has no shell)
 #   capsman   {config}  CAP of a RouterOS CAPsMAN: /etc/cap/capagent.conf
 #                       (MANAGER, IDENTITY, ...), DHCP on the LAN bridge and
 #                       capagent running; empty config: CAPsMAN off
@@ -82,7 +83,7 @@ call)
 		json_get_var cfg config
 		if [ -n "$cfg" ]; then
 			# only plain NAME=value lines, so that the init script can source it
-			echo "$cfg" | grep -qvE '^([A-Z_]+=[A-Za-z0-9._:,-]*)?$' &&
+			echo "$cfg" | grep -qvE '^([A-Z][A-Z0-9_]*=[A-Za-z0-9._:,-]*)?$' &&
 				reply_error "NAME=value lines expected"
 			mkdir -p /etc/cap
 			printf "%s\n" "$cfg" > /etc/cap/capagent.conf.tmp &&
@@ -137,7 +138,14 @@ call)
 	log)
 		json_init
 		json_add_string kernel "$(dmesg | tail -n 300)"
-		json_add_string system "$(logread -l 100 2>/dev/null)"
+		json_add_string system "$(logread -l 300 2>/dev/null)"
+		# the hostapd instances capagent starts write here (no keys)
+		json_add_string vap "$(for f in /tmp/vap-*.log; do
+			[ -f "$f" ] || continue
+			echo "== $f"
+			tail -n 80 "$f"
+		done 2>/dev/null |
+			sed -E 's/((passphrase|sae_password|wpa_psk|psk) *[=:] *).*/\1<hidden>/I')"
 		json_dump
 		;;
 	esac
