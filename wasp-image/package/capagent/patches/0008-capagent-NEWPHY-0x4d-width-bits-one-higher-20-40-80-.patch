@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 19:05:18 +0100
+Subject: [PATCH] capagent: NEWPHY 0x4d width bits one higher (20/40/80 MHz
+ visible)
+
+RouterOS 7.25.1 reads bit 1 as 20 MHz, bit 2 as 20/40 and bit 3 as
+20/40/80: the old masks 0x01/0x03/0x07 showed one width less on the
+manager (5 GHz without 80 MHz, 2.4 GHz without 40 MHz). With 0x02/0x06/0x0e
+the RB lists 2ghz-n:20mhz,20/40mhz and 5ghz-ac:20mhz,20/40mhz,20/40/80mhz.
+---
+ native/src/util.inc | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/native/src/util.inc b/native/src/util.inc
+index 96bd043..2533090 100644
+--- a/native/src/util.inc
++++ b/native/src/util.inc
+@@ -675,10 +675,15 @@ static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
+             }
+         }
+         for (int i = 0; i < nid; i++) {
+-            uint8_t bd[5] = { ids[i], 0, 0, 0, 0x01 };
+-            if (ids[i] == 0x82 || ids[i] == 0x03) bd[4] = 0x03;
++            /* Width byte: bit 1 = 20 MHz, bit 2 = 20/40, bit 3 = 20/40/80.
++             * RouterOS 7.25.1 shows exactly these: with 0x07 it listed
++             * 5ghz-ac:20mhz,20/40mhz, with 0x0e it lists
++             * 5ghz-ac:20mhz,20/40mhz,20/40/80mhz (and 0x02 gives 20mhz,
++             * where 0x01 gave no width at all). */
++            uint8_t bd[5] = { ids[i], 0, 0, 0, 0x02 };
++            if (ids[i] == 0x82 || ids[i] == 0x03) bd[4] = 0x06;
+             if (ids[i] == 0x03 || ids[i] == 0x06 || ids[i] == 0x04)
+-                bd[4] = 0x07;
++                bd[4] = 0x0e;
+             n += put_el(b+n, 0x4d, bd, 5);
+         }
+     }
