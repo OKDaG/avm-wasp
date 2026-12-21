@@ -191,7 +191,7 @@ wireless_config() {
 # /etc/cap/capagent.conf for the WASP from section capsman (NAME=value
 # lines, which the WASP checks); nothing when CAPsMAN is off
 capsman_config() {
-	local manager identity h l p
+	local manager identity h l p ax
 	config_load wasp
 	capsman_on || return 0
 	config_get manager capsman manager
@@ -202,6 +202,8 @@ capsman_config() {
 	echo "MANAGER=${manager:-auto}"
 	echo "IDENTITY=${identity:-OpenWrt}"
 	echo "COUNTRY=DE"
+	config_get_bool ax capsman announce_ax 0
+	[ "$ax" = 1 ] && echo "ANNOUNCE_AX=1"
 	# the WASP logs under its own name to the host's remote log server
 	h=$(uci -q get system.@system[0].hostname)
 	h=$(printf '%s' "$h" | tr -c 'A-Za-z0-9.-' '-')

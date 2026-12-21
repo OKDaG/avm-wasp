@@ -37,7 +37,7 @@ radios() {
 
 start_service() {
 	[ -f "$CONF" ] || return 0
-	local MANAGER= IDENTITY= COUNTRY= ACK_6012= HOSTAPD_DEBUG= DEBUG= phys macs
+	local MANAGER= IDENTITY= COUNTRY= ANNOUNCE_AX= ACK_6012= HOSTAPD_DEBUG= DEBUG= phys macs
 	. "$CONF"
 	radios
 	[ -n "$phys" ] || { logger -t capagent "no radios"; return 1; }
@@ -63,7 +63,7 @@ start_service() {
 	# into syslog
 	procd_set_param env CAPAGENT_NO_CERT=1 CAPAGENT_UNTAGGED_BRIDGE=br-lan \
 		CAPAGENT_HOSTAPD_SYSLOG=1 \
-		CAPAGENT_KEEP_SEC=1 ${ACK_6012:+CAPAGENT_ACK_6012=1} \
+		CAPAGENT_KEEP_SEC=1 ${ANNOUNCE_AX:+CAPAGENT_ANNOUNCE_AX=1} ${ACK_6012:+CAPAGENT_ACK_6012=1} \
 		${HOSTAPD_DEBUG:+CAPAGENT_HOSTAPD_DEBUG=1} \
 		${DEBUG:+CAPAGENT_DEBUG=1}
 	procd_set_param respawn 3600 5 0

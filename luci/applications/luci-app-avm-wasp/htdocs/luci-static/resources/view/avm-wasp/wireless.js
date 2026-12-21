@@ -2,6 +2,7 @@
 'use strict';
 'require view';
 'require form';
+'require uci';
 'require fs';
 'require ui';
 'require rpc';
@@ -201,10 +202,30 @@ function fwNode(fw) {
 var CHANNELS_5G = [ 36, 40, 44, 48, 52, 56, 60, 64,
 	100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140 ];
 
+/* Show or hide the access point sections: with CAPsMAN on, the manager
+ * sets the radios and these settings rest. */
+function showRadioSections(show) {
+	[ '2g', '5g' ].forEach(function(band) {
+		var el = document.getElementById('avm-wasp-radio-' + band);
+
+		if (el)
+			el.style.display = show ? '' : 'none';
+	});
+}
+
 /* The settings of one access point (section radio '2g' or radio '5g'). */
 function radioSection(m, band, title) {
 	var s = m.section(form.NamedSection, band, 'radio', title);
 	var o, ch;
+
+	s.render = function() {
+		return Promise.resolve(form.NamedSection.prototype.render.apply(this, arguments)).then(function(node) {
+			node.id = 'avm-wasp-radio-' + band;
+			if (uci.get('wasp', 'capsman', 'enabled') == '1')
+				node.style.display = 'none';
+			return node;
+		});
+	};
 
 	o = s.option(form.Flag, 'disabled', _('Enable'));
 	o.enabled = '0';
@@ -317,6 +338,9 @@ return view.extend({
 		o = s.option(form.Flag, 'enabled', _('Run the radios by CAPsMAN'));
 		o.rmempty = false;
 		o.default = '0';
+		o.onchange = function(ev, section_id, value) {
+			showRadioSections(value != '1');
+		};
 		o = s.option(form.Value, 'manager', _('Manager address'),
 			_('Empty: find the manager in the LAN by CAPsMAN discovery.'));
 		o.datatype = 'ipaddr';
@@ -325,6 +349,11 @@ return view.extend({
 		o = s.option(form.Value, 'identity', _('Name of the CAP'),
 			_('Shown on the manager. Empty: the host name of this box.'));
 		o.datatype = 'hostname';
+		o.depends('enabled', '1');
+		o = s.option(form.Flag, 'announce_ax', _('Offer the radios as Wi-Fi 6 (ax)'),
+			_('The radios are Wi-Fi 4 (802.11n, 2.4 GHz) and Wi-Fi 5 (802.11ac, 5 GHz). On: the manager is told they also do 2ghz-ax and 5ghz-ax, so that profiles and provisioning rules written for ax match. Clients still see an 802.11n/ac access point.'));
+		o.rmempty = false;
+		o.default = '0';
 		o.depends('enabled', '1');
 
 		radioSection(m, '2g', _('2.4 GHz'));

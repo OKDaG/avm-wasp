@@ -45,3 +45,7 @@ config capsman 'capsman'
 	option manager ''
 	# name of the CAP on the manager; empty: the host name of this box
 	option identity ''
+	# 1: offer the radios to the manager as 2ghz-ax/5ghz-ax as well, so that
+	# profiles and provisioning rules written for ax match. The radios stay
+	# 802.11n (2.4 GHz) and 802.11ac (5 GHz); clients see an n/ac AP.
+	option announce_ax '0'

@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 19:14:21 +0100
+Subject: [PATCH] capagent: CAPAGENT_ANNOUNCE_AX; 2.4 GHz HT40 side as in
+ hostapd
+
+- CAPAGENT_ANNOUNCE_AX=1 offers 2ghz-ax (0x84) and 5ghz-ax (0x04) in
+  NEWPHY 0x4d and the channel descriptors for a radio without HE, so ax
+  profiles and provisioning rules match; hostapd still runs n/ac.
+  RouterOS 7.25.1 shows 0x04 as 5ghz-ax and 0x83 as "(unknown)".
+- c40_for(): HT40+ up to channel 7, HT40- above, as vap_write_channel()
+  configures hostapd (channel 6 was announced as HT40-).
+---
+ native/src/channels.inc | 17 ++++++++++++++++-
+ native/src/util.inc     | 12 +++++++++++-
+ 2 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/native/src/channels.inc b/native/src/channels.inc
+index 279418f..983c32b 100644
+--- a/native/src/channels.inc
++++ b/native/src/channels.inc
+@@ -40,7 +40,10 @@ static uint32_t c40_for(uint32_t f)
+     if (f < 3000) {
+         if (f + 10 > 2462) return f - 10;   /* top of the band */
+         if (f - 10 < 2412) return f + 10;   /* bottom of the band */
+-        return ((((f - 2407) / 5) & 1) ? f + 10 : f - 10);
++        /* Same side as vap_write_channel(): HT40+ up to channel 7,
++         * HT40- above.  The old odd/even rule announced channel 6 as
++         * HT40- (centre 2427) while hostapd ran HT40+ (centre 2447). */
++        return f <= 2442 ? f + 10 : f - 10;
+     }
+     uint32_t ch = (f - 5000) / 5;
+     return (((ch - 36) % 8) < 4) ? f + 10 : f - 10;
+@@ -60,6 +63,11 @@ static size_t add_channel_tlvs(uint8_t *b, size_t n, int phy)
+             n = add_chan_desc(b, n, f, 1, 0x82, f);       /* n  20 */
+             if (f >= 2412 && f <= 2472)                   /* n  40 */
+                 n = add_chan_desc(b, n, f, 2, 0x82, c40_for(f));
++            if (getenv("CAPAGENT_ANNOUNCE_AX")) {         /* "ax" = n */
++                n = add_chan_desc(b, n, f, 1, 0x84, f);
++                if (f >= 2412 && f <= 2472)
++                    n = add_chan_desc(b, n, f, 2, 0x84, c40_for(f));
++            }
+         } else if (f < 5925) {                            /* 5 GHz */
+             n = add_chan_desc(b, n, f, 1, 0x01, f);       /* a  20 */
+             n = add_chan_desc(b, n, f, 1, 0x02, f);       /* n  20 */
+@@ -70,6 +78,13 @@ static size_t add_channel_tlvs(uint8_t *b, size_t n, int phy)
+             }
+             if (ccfi80(f) != f)                           /* ac 80 */
+                 n = add_chan_desc(b, n, f, 3, 0x03, ccfi80(f));
++            if (getenv("CAPAGENT_ANNOUNCE_AX")) {         /* "ax" = ac */
++                n = add_chan_desc(b, n, f, 1, 0x04, f);
++                if (f >= 5180 && f <= 5885)
++                    n = add_chan_desc(b, n, f, 2, 0x04, c40_for(f));
++                if (ccfi80(f) != f)
++                    n = add_chan_desc(b, n, f, 3, 0x04, ccfi80(f));
++            }
+             /* 80+80 is a 5 GHz-only construct.  On RouterOS 7.25.1 the
+              * manager renders width 4 with no second segment as
+              * "5955/ax/eeee/?(4/6025/0)" and refuses a 160 profile, but
+diff --git a/native/src/util.inc b/native/src/util.inc
+index 2533090..0dd8e98 100644
+--- a/native/src/util.inc
++++ b/native/src/util.inc
+@@ -549,6 +549,15 @@ static void read_phy_bands(int phy, struct phy_bands *pb)
+     }
+     if (have2) { pb->band[pb->nband++] = 0x81; pb->band[pb->nband++] = 0x82; }
+     if (have5) { pb->band[pb->nband++] = 0x01; pb->band[pb->nband++] = 0x03; }
++    /* CAPAGENT_ANNOUNCE_AX: also offer 2ghz-ax (0x84) and 5ghz-ax (0x04) to
++     * the manager although the radio has no HE, so that profiles and
++     * provisioning rules written for ax match.  hostapd still runs the
++     * radio as 802.11n / 802.11ac (vap_write_channel() does not look at
++     * the band byte); clients see an n/ac access point. */
++    if (getenv("CAPAGENT_ANNOUNCE_AX")) {
++        if (have2) pb->band[pb->nband++] = 0x84;
++        if (have5) pb->band[pb->nband++] = 0x04;
++    }
+     if (have6) pb->band[pb->nband++] = band6_for(phy_has_eht(phy));
+ }
+ 
+@@ -681,7 +690,8 @@ static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
+              * 5ghz-ac:20mhz,20/40mhz,20/40/80mhz (and 0x02 gives 20mhz,
+              * where 0x01 gave no width at all). */
+             uint8_t bd[5] = { ids[i], 0, 0, 0, 0x02 };
+-            if (ids[i] == 0x82 || ids[i] == 0x03) bd[4] = 0x06;
++            if (ids[i] == 0x82 || ids[i] == 0x84 || ids[i] == 0x03)
++                bd[4] = 0x06;
+             if (ids[i] == 0x03 || ids[i] == 0x06 || ids[i] == 0x04)
+                 bd[4] = 0x0e;
+             n += put_el(b+n, 0x4d, bd, 5);
