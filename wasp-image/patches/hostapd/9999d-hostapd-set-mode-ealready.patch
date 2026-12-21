@@ -1,0 +1,13 @@
+diff --git src/drivers/driver_nl80211.c src/drivers/driver_nl80211.c
+index a15671f..18caaa5 100644
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -7631,6 +7631,8 @@ static int nl80211_set_mode(struct i802_bss *bss, enum nl80211_iftype mode)
+ 
+ 	ret = send_and_recv_cmd(bss->drv, msg);
+ 	msg = NULL;
++	if (ret == -EALREADY)
++		return 0;
+ 	if (!ret)
+ 		return 0;
+ fail:

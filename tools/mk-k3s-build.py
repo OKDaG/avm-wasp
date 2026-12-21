@@ -24,20 +24,29 @@ files = {
 }
 
 
-def rootfs_b64():
-    """wasp-image/rootfs as a base64 tar, file modes kept, owner root."""
+def add_tree(tar, root, prefix):
+    """Add the files below root to tar as prefix/<relative path>, file modes
+    kept, owner root."""
+    for top, dirs, names in sorted(os.walk(root)):
+        dirs.sort()
+        for n in sorted(names):
+            path = os.path.join(top, n)
+            info = tar.gettarinfo(path, os.path.join(
+                prefix, os.path.relpath(path, root)))
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            with open(path, "rb") as f:
+                tar.addfile(info, f)
+
+
+def tree_b64(*subdirs):
+    """wasp-image/<subdir> as a base64 tar: one directory as its contents,
+    several each under its own path."""
     buf = io.BytesIO()
-    root = os.path.join(wi, "rootfs")
     with tarfile.open(fileobj=buf, mode="w") as tar:
-        for top, dirs, names in sorted(os.walk(root)):
-            dirs.sort()
-            for n in sorted(names):
-                path = os.path.join(top, n)
-                info = tar.gettarinfo(path, os.path.relpath(path, root))
-                info.uid = info.gid = 0
-                info.uname = info.gname = "root"
-                with open(path, "rb") as f:
-                    tar.addfile(info, f)
+        for sub in subdirs:
+            add_tree(tar, os.path.join(wi, sub),
+                     sub if len(subdirs) > 1 else "")
     text = base64.b64encode(buf.getvalue()).decode()
     return "\n".join(text[i:i + 76] for i in range(0, len(text), 76))
 
@@ -68,7 +77,10 @@ data:""")
         out.append(f"  {key}: |")
         out.append(block(open(path).read(), 4))
     out.append("  rootfs.tar.b64: |")
-    out.append(block(rootfs_b64(), 4))
+    out.append(block(tree_b64("rootfs"), 4))
+    # OpenWrt packages (capagent) and the hostapd patches for the CAP mode
+    out.append("  extra.tar.b64: |")
+    out.append(block(tree_b64("package", "patches/hostapd"), 4))
     out.append(f"""---
 apiVersion: v1
 kind: Pod

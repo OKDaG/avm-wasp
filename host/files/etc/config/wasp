@@ -35,3 +35,13 @@ config radio '5g'
 	option htmode 'VHT80'
 	# maximum transmit power in dBm; empty: as much as allowed
 	option txpower ''
+
+config capsman 'capsman'
+	# 1: both radios are run by a RouterOS 7 CAPsMAN (WiFi manager) as a CAP;
+	# the access point settings above then rest. The WASP takes an address
+	# from DHCP in the LAN to reach the manager.
+	option enabled '0'
+	# address of the manager; empty: find it by CAPsMAN discovery in the LAN
+	option manager ''
+	# name of the CAP on the manager; empty: the host name of this box
+	option identity ''
