@@ -191,7 +191,7 @@ wireless_config() {
 # /etc/cap/capagent.conf for the WASP from section capsman (NAME=value
 # lines, which the WASP checks); nothing when CAPsMAN is off
 capsman_config() {
-	local manager identity
+	local manager identity h l p
 	config_load wasp
 	capsman_on || return 0
 	config_get manager capsman manager
@@ -202,6 +202,19 @@ capsman_config() {
 	echo "MANAGER=${manager:-auto}"
 	echo "IDENTITY=${identity:-OpenWrt}"
 	echo "COUNTRY=DE"
+	# the WASP logs under its own name to the host's remote log server
+	h=$(uci -q get system.@system[0].hostname)
+	h=$(printf '%s' "$h" | tr -c 'A-Za-z0-9.-' '-')
+	echo "HOSTNAME=${h:-OpenWrt}-wasp"
+	l=$(uci -q get system.@system[0].log_ip)
+	case "$l" in ''|*[!0-9A-Fa-f.:]*) ;; *)
+		echo "LOG_IP=$l"
+		p=$(uci -q get system.@system[0].log_port)
+		case "$p" in ''|*[!0-9]*) p=514 ;; esac
+		echo "LOG_PORT=$p"
+		case "$(uci -q get system.@system[0].log_proto)" in
+		tcp) echo "LOG_PROTO=tcp" ;; *) echo "LOG_PROTO=udp" ;; esac
+	esac
 	return 0
 }
 
@@ -229,6 +242,8 @@ log)
 	json_get_var k kernel; json_get_var l system; json_get_var v vap
 	printf '%s\n--- system log ---\n%s\n' "$k" "$l"
 	[ -n "$v" ] && printf -- '--- hostapd (CAPsMAN) ---\n%s\n' "$v"
+	json_get_var m msgs
+	[ -n "$m" ] && printf -- '--- capagent messages ---\n%s\n' "$m"
 	exit 0 ;;
 caldata) push_caldata ;;
 caldata5g) push_caldata5g ;;

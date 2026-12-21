@@ -21,3 +21,16 @@ Changes against upstream:
 - `9999`, `9999a`: `bss->osen` dropped from the RSN check, for the same reason.
 - `9999c`: `use_existing` only when `external_rsn_auth` is set, so that an
   access point run by netifd behaves as before.
+
+Added here:
+
+- `9999k`: a successful Open System/SAE Authentication frame from the
+  manager (`EXT_AUTH_MGMT_TX`) creates and authenticates the STA entry, so
+  the Association Request is not rejected as "before authentication".
+  An FT station (Mobility Domain element in its Association Request) gets
+  hostapd's AssocResp with the manager's MDE and an FTE (R1KH-ID = R0KH-ID
+  = BSSID, as RouterOS 7.25.1 sends it); the manager's own AssocResp is
+  dropped once hostapd accepted the station (own AID, no HT/VHT).
+- `9999l`: `DISCONNECT` goes to the external process for every freed
+  station; the old `WLAN_STA_ASSOC` check never fired because every leave
+  path clears that flag first, so the manager kept stale stations.

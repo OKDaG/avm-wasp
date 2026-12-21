@@ -1,0 +1,27 @@
+external_rsn_auth: report DISCONNECT for every freed station
+
+ap_free_sta() reported DISCONNECT to the external process only with
+WLAN_STA_ASSOC set, but every disassociation, deauthentication and
+inactivity path clears that flag before the station is freed. The CAPsMAN
+manager therefore never learnt that a station had left and kept it in its
+registration table. capagent sends DELSTA only for a station it still has a
+session for, so the call is now unconditional.
+
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -230,8 +230,13 @@
+ 
+ 	accounting_sta_stop(hapd, sta);
+ 
+-	if (sta->flags & WLAN_STA_ASSOC)
+-		ext_auth_notify_disconnect(hapd, sta);
++	/*
++	 * Always: by now WLAN_STA_ASSOC is cleared on every disassociation,
++	 * deauthentication and inactivity path, so the old check never fired
++	 * and the manager kept stale stations.  The external process ignores
++	 * a station it has no session for.
++	 */
++	ext_auth_notify_disconnect(hapd, sta);
+ 
+ 	/* just in case */
+ 	ap_sta_set_authorized(hapd, sta, 0);

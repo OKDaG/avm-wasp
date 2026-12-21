@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 Date: Mon, 21 Dec 2026 14:26:12 +0100
-Subject: [PATCH 3/4] capagent: log unknown messages; optional empty 0xE012 for
+Subject: [PATCH 3/5] capagent: log unknown messages; optional empty 0xE012 for
  0x6012
 
 ---

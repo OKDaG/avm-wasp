@@ -22,6 +22,31 @@ CAL5=/lib/firmware/ath10k/cal-pci-0000:00:00.0.bin
 PCI5=0000:00:00.0
 DRV5=/sys/bus/pci/drivers/ath10k_pci
 
+# HOSTNAME, LOG_IP, LOG_PORT, LOG_PROTO from the CAPsMAN config ($1) into
+# the system config and logd; without LOG_IP no remote log
+cfgval() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | tail -n 1; }
+syslog_config() {
+	local n
+	n=$(cfgval "$1" HOSTNAME)
+	[ -n "$n" ] && [ "$n" != "$(uci -q get system.@system[0].hostname)" ] && {
+		uci set system.@system[0].hostname="$n"
+		echo "$n" > /proc/sys/kernel/hostname
+	}
+	n=$(cfgval "$1" LOG_IP)
+	if [ -n "$n" ]; then
+		uci set system.@system[0].log_ip="$n"
+		uci set system.@system[0].log_port="$(cfgval "$1" LOG_PORT)"
+		uci set system.@system[0].log_proto="$(cfgval "$1" LOG_PROTO)"
+	else
+		uci -q delete system.@system[0].log_ip
+		uci -q delete system.@system[0].log_port
+		uci -q delete system.@system[0].log_proto
+	fi
+	uci -q changes system | grep -q . || return 0
+	uci commit system
+	/etc/init.d/log restart >/dev/null 2>&1
+}
+
 reply_error() { json_init; json_add_string error "$1"; json_dump; exit 0; }
 
 # write the hex string $1 as binary file $2
@@ -94,6 +119,9 @@ call)
 			rm -f /etc/cap/capagent.conf
 			proto=none
 		fi
+		# host name and remote log server (the host's own), so that the
+		# WASP's log, hostapd included, survives it; only with an address
+		syslog_config "$cfg"
 		# capagent needs an address in the LAN to reach the manager
 		if [ "$(uci -q get network.lan.proto)" != $proto ]; then
 			uci set network.lan.proto=$proto
@@ -143,9 +171,13 @@ call)
 		json_add_string vap "$(for f in /tmp/vap-*.log; do
 			[ -f "$f" ] || continue
 			echo "== $f"
-			tail -n 80 "$f"
+			tail -n 600 "$f"
 		done 2>/dev/null |
 			sed -E 's/((passphrase|sae_password|wpa_psk|psk) *[=:] *).*/\1<hidden>/I')"
+		# capagent DEBUG=1: raw manager messages, only those without key
+		# material (management frames, association, DELSTA, EAPOL)
+		json_add_string msgs "$(grep -E '^[0-9]+ (assoc2018|mgmt2019|assocresp|delsta201a|eapol201[bc]) ' \
+			/tmp/capagent-msgs.log 2>/dev/null | tail -n 60)"
 		json_dump
 		;;
 	esac

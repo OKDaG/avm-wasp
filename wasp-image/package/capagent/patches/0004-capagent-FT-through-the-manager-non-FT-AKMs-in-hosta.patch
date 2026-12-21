@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 15:27:33 +0100
+Subject: [PATCH 4/5] capagent: FT through the manager (non-FT AKMs in hostapd,
+ MDE advertised)
+
+---
+ native/src/phy.inc      | 13 +++++++++++++
+ native/src/rsn_decide.h |  6 +++++-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/native/src/phy.inc b/native/src/phy.inc
+index 9ba202c..8a2b4fc 100644
+--- a/native/src/phy.inc
++++ b/native/src/phy.inc
+@@ -457,6 +457,19 @@ static void vap_phy_bss(FILE *f, const char *kw, const struct own_entry *e,
+     if (chan_freq >= 5925 && rp.wpa && rp.ieee80211w &&
+         hostapd_has_opt("beacon_prot"))
+         rp.beacon_prot = 1;
++    /* The external-RSN hostapd refuses every FT AKM in its own config
++     * (patch 9999), so a BSS with FT-PSK/FT-EAP never starts.  RouterOS
++     * 7.25.1 does send FT (AKM 4/9 + Mobility Domain) for security.ft=yes.
++     * hostapd gets the plain AKMs; the manager's RSN element and MDE are
++     * still advertised verbatim (rsn_ie_blob), so FT stations do their
++     * initial mobility domain association with the manager, which sends
++     * the Association Response.  CAPAGENT_FT=1 keeps FT in hostapd. */
++    if (rp.ft && !getenv("CAPAGENT_FT")) {
++        printf("vap: %s: the manager offers FT, which this hostapd cannot "
++               "relay; serving the non-FT AKMs\n", e->ifname);
++        fflush(stdout);
++        rp.ft = 0;
++    }
+     if (rp.ft) {
+         uint8_t md[2];
+         if (rsn_mde_mdid(ie, il, md))
+diff --git a/native/src/rsn_decide.h b/native/src/rsn_decide.h
+index 7bd8042..f0d0f8f 100644
+--- a/native/src/rsn_decide.h
++++ b/native/src/rsn_decide.h
+@@ -308,7 +308,11 @@ static size_t rsn_ie_blob(uint8_t *out, size_t n, const uint8_t *ie,
+     while (p + 2 <= il) {
+         uint8_t id = ie[p], l = ie[p + 1];
+         if (p + 2 + l > il) break;
+-        if (id == 48 || (want_rsnxe && id == 244)) {
++        /* 54: the manager's Mobility Domain element (FT).  Without it in
++         * Beacon/Probe Response an FT station that picks FT-PSK/FT-SAE from
++         * the RSN element sends no MDE, and the manager answers its
++         * association with status 54 (invalid MDE). */
++        if (id == 48 || id == 54 || (want_rsnxe && id == 244)) {
+             if (bl + 2 + (size_t)l <= n) {
+                 memcpy(out + bl, ie + p, 2 + (size_t)l);
+                 bl += 2 + (size_t)l;

@@ -223,6 +223,19 @@ otherwise is not implemented, and the radio stays in "selecting channel"
 and 5 GHz `5ghz-a`/`5ghz-n`/`5ghz-ac`; provisioning rules for `ax` do not
 match them.
 
+Security comes from the manager. Tested with RouterOS 7.25.1 and a
+`wpa2-psk,wpa3-psk` profile with `ft=yes`: an Android phone, an iPhone and
+an Apple Watch connected on both radios, got their address from the LAN and
+passed traffic. The WASP advertises the manager's mobility domain, so a
+client may take FT-PSK/FT-SAE for its first association; fast roaming
+between access points (FT authentication) is not relayed, a roaming client
+does a full handshake. Other security profiles are untested.
+
+The WASP's log goes to the host's remote syslog, if the host has one
+(`system.@system[0].log_ip`), under the host name `<host>-wasp`; capagent's
+and hostapd's lines are in it. `wasp-push log` shows the last lines of
+hostapd and the raw manager messages as well.
+
 ## Updating
 
 - **OpenWrt**: always flash an image made with `tools/mk-wasp-sysupgrade.sh`

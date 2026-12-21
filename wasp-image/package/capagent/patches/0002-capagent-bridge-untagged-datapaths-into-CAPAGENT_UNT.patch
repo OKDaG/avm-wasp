@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 Date: Mon, 21 Dec 2026 13:45:30 +0100
-Subject: [PATCH 2/4] capagent: bridge untagged datapaths into
+Subject: [PATCH 2/5] capagent: bridge untagged datapaths into
  CAPAGENT_UNTAGGED_BRIDGE
 
 ---

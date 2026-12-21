@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # capagent on the WASP: runs only when the host has pushed /etc/cap/capagent.conf
 # (rpcd wasp "capsman"). Variables there: MANAGER (address or "auto"),
-# IDENTITY, COUNTRY; for tests ACK_6012=1 (answer the manager's channel
-# scan request with an empty 0xE012) and HOSTAPD_DEBUG=1 (hostapd -dd into
-# /tmp/vap-*.log, see "wasp-push log"). The manager's certificate is not checked: the WASP has
-# no clock it could check its validity with.
+# IDENTITY, COUNTRY. For tests: ACK_6012=1 (answer the manager's channel
+# scan request with an empty 0xE012), HOSTAPD_DEBUG=1 (hostapd -dd into
+# /tmp/vap-*.log) and DEBUG=1 (raw manager messages into
+# /tmp/capagent-msgs.log); "wasp-push log" shows both. The manager's
+# certificate is not checked: the WASP has no clock it could check its
+# validity with.
 
 USE_PROCD=1
 START=95
@@ -35,7 +37,7 @@ radios() {
 
 start_service() {
 	[ -f "$CONF" ] || return 0
-	local MANAGER= IDENTITY= COUNTRY= ACK_6012= HOSTAPD_DEBUG= phys macs
+	local MANAGER= IDENTITY= COUNTRY= ACK_6012= HOSTAPD_DEBUG= DEBUG= phys macs
 	. "$CONF"
 	radios
 	[ -n "$phys" ] || { logger -t capagent "no radios"; return 1; }
@@ -57,10 +59,13 @@ start_service() {
 	procd_set_param command "$@"
 	# no client certificate (the WASP keeps nothing across a reboot, and
 	# the manager stores nothing for this CAP); VAPs of a datapath without
-	# a VLAN go into br-lan (eth0.5 to the host)
+	# a VLAN go into br-lan (eth0.5 to the host); hostapd's output also
+	# into syslog
 	procd_set_param env CAPAGENT_NO_CERT=1 CAPAGENT_UNTAGGED_BRIDGE=br-lan \
+		CAPAGENT_HOSTAPD_SYSLOG=1 \
 		CAPAGENT_KEEP_SEC=1 ${ACK_6012:+CAPAGENT_ACK_6012=1} \
-		${HOSTAPD_DEBUG:+CAPAGENT_HOSTAPD_DEBUG=1}
+		${HOSTAPD_DEBUG:+CAPAGENT_HOSTAPD_DEBUG=1} \
+		${DEBUG:+CAPAGENT_DEBUG=1}
 	procd_set_param respawn 3600 5 0
 	procd_set_param term_timeout 10
 	procd_set_param stdout 1

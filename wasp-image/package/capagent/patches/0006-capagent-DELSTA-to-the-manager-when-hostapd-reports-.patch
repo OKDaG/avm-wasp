@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 17:56:51 +0100
+Subject: [PATCH] capagent: DELSTA to the manager when hostapd reports a
+ station gone
+
+hostapd (external_rsn_auth) now reports DISCONNECT for every freed station.
+extmux sends 0x201a only when it still has a session for the station: not
+after a manager-initiated deauth, which already forgot it, and not for a
+station that never associated. Before, the manager kept stations that had
+left (disassociation reason 8) in its registration table.
+---
+ native/src/extmux.c | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/native/src/extmux.c b/native/src/extmux.c
+index d19e5ac..b23b3b6 100644
+--- a/native/src/extmux.c
++++ b/native/src/extmux.c
+@@ -682,11 +682,13 @@ static void ext_read(struct extmux *m, struct extmux_vap *v)
+             uint8_t mac[6];
+             if (parse_mac(buf + 11, mac) != 0)
+                 continue;
+-            mlog(m, "extmux: DISCONNECT port=0x%04x " MAC_FMT,
+-                 v->port, MAC_ARG(mac));
+-            if (m->cb.on_delsta)
+-                m->cb.on_delsta(m->cb.ctx, v, mac);
+-            extmux_forget(m, v->port, mac, 0);
++            mlog(m, "extmux: DISCONNECT port=0x%04x " MAC_FMT "%s",
++                 v->port, MAC_ARG(mac),
++                 sess_find(m, v->port, mac) ? "" : " (no session, ignored)");
++            /* DELSTA only for a station the manager still has here: not
++             * after a manager-initiated deauth (already forgotten), not for
++             * a station that never associated. */
++            extmux_forget(m, v->port, mac, 1);
+         } else if (!strncmp(buf, "BSS_UP ", 7)) {
+             mlog(m, "extmux: BSS_UP %s", buf + 7);
+         } else {
