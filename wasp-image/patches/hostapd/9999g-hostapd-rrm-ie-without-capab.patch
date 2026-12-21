@@ -1,0 +1,14 @@
+diff --git src/ap/ieee802_11.c src/ap/ieee802_11.c
+index 10e1ca1..d8c8275 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -4830,8 +4830,7 @@ skip_wpa_ies:
+ 	ap_copy_sta_supp_op_classes(sta, elems->supp_op_classes,
+ 				    elems->supp_op_classes_len);
+ 
+-	if ((sta->capability & WLAN_CAPABILITY_RADIO_MEASUREMENT) &&
+-	    elems->rrm_enabled &&
++	if (elems->rrm_enabled &&
+ 	    elems->rrm_enabled_len >= sizeof(sta->rrm_enabled_capa))
+ 		os_memcpy(sta->rrm_enabled_capa, elems->rrm_enabled,
+ 			  sizeof(sta->rrm_enabled_capa));

@@ -7,7 +7,11 @@
 #   wireless  {config}  complete /etc/config/wireless, then "wifi reload"
 #   status    {}        what is there, and per AP interface band, ssid,
 #                       channel, width, txpower and the number of clients
-#   log       {}        the WASP's kernel and system log (it has no shell)
+#   log       {}        the WASP's kernel and system log and the logs of
+#                       capagent's hostapd instances (it has no shell)
+#   capsman   {config}  CAP of a RouterOS CAPsMAN: /etc/cap/capagent.conf
+#                       (MANAGER, IDENTITY, ...), DHCP on the LAN bridge and
+#                       capagent running; empty config: CAPsMAN off
 
 . /usr/share/libubox/jshn.sh
 
@@ -17,6 +21,31 @@ DRV=/sys/bus/platform/drivers/ath9k
 CAL5=/lib/firmware/ath10k/cal-pci-0000:00:00.0.bin
 PCI5=0000:00:00.0
 DRV5=/sys/bus/pci/drivers/ath10k_pci
+
+# HOSTNAME, LOG_IP, LOG_PORT, LOG_PROTO from the CAPsMAN config ($1) into
+# the system config and logd; without LOG_IP no remote log
+cfgval() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | tail -n 1; }
+syslog_config() {
+	local n
+	n=$(cfgval "$1" HOSTNAME)
+	[ -n "$n" ] && [ "$n" != "$(uci -q get system.@system[0].hostname)" ] && {
+		uci set system.@system[0].hostname="$n"
+		echo "$n" > /proc/sys/kernel/hostname
+	}
+	n=$(cfgval "$1" LOG_IP)
+	if [ -n "$n" ]; then
+		uci set system.@system[0].log_ip="$n"
+		uci set system.@system[0].log_port="$(cfgval "$1" LOG_PORT)"
+		uci set system.@system[0].log_proto="$(cfgval "$1" LOG_PROTO)"
+	else
+		uci -q delete system.@system[0].log_ip
+		uci -q delete system.@system[0].log_port
+		uci -q delete system.@system[0].log_proto
+	fi
+	uci -q changes system | grep -q . || return 0
+	uci commit system
+	/etc/init.d/log restart >/dev/null 2>&1
+}
 
 reply_error() { json_init; json_add_string error "$1"; json_dump; exit 0; }
 
@@ -33,7 +62,7 @@ phy5() {
 
 case "$1" in
 list)
-	echo '{ "caldata": { "hex": "str" }, "caldata5g": { "hex": "str" }, "wireless": { "config": "str" }, "status": { }, "log": { } }'
+	echo '{ "caldata": { "hex": "str" }, "caldata5g": { "hex": "str" }, "wireless": { "config": "str" }, "capsman": { "config": "str" }, "status": { }, "log": { } }'
 	;;
 call)
 	input=$(cat)
@@ -74,6 +103,34 @@ call)
 		( sleep 1; wifi reload ) </dev/null >/dev/null 2>&1 &
 		json_init; json_add_boolean ok 1; json_dump
 		;;
+	capsman)
+		json_load "$input" || reply_error "bad json"
+		json_get_var cfg config
+		if [ -n "$cfg" ]; then
+			# only plain NAME=value lines, so that the init script can source it
+			echo "$cfg" | grep -qvE '^([A-Z][A-Z0-9_]*=[A-Za-z0-9._:,-]*)?$' &&
+				reply_error "NAME=value lines expected"
+			mkdir -p /etc/cap
+			printf "%s\n" "$cfg" > /etc/cap/capagent.conf.tmp &&
+				mv /etc/cap/capagent.conf.tmp /etc/cap/capagent.conf ||
+				reply_error "write failed"
+			proto=dhcp
+		else
+			rm -f /etc/cap/capagent.conf
+			proto=none
+		fi
+		# host name and remote log server (the host's own), so that the
+		# WASP's log, hostapd included, survives it; only with an address
+		syslog_config "$cfg"
+		# capagent needs an address in the LAN to reach the manager
+		if [ "$(uci -q get network.lan.proto)" != $proto ]; then
+			uci set network.lan.proto=$proto
+			uci commit network
+			ubus call network reload
+		fi
+		( sleep 1; /etc/init.d/capagent restart ) </dev/null >/dev/null 2>&1 &
+		json_init; json_add_boolean ok 1; json_dump
+		;;
 	status)
 		json_init
 		json_add_boolean caldata "$([ -s "$CAL" ] && echo 1 || echo 0)"
@@ -84,6 +141,9 @@ call)
 		json_add_string phys "$(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ')"
 		json_add_string ifaces "$(iw dev 2>/dev/null | awk '/Interface/{printf "%s ", $2}')"
 		json_add_string uptime "$(cut -d' ' -f1 /proc/uptime)"
+		json_add_boolean capsman "$([ -f /etc/cap/capagent.conf ] && echo 1 || echo 0)"
+		json_add_boolean capagent "$(pidof capagent >/dev/null && echo 1 || echo 0)"
+		json_add_string address "$(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet /{print $2; exit}')"
 		# per AP interface: what the host shows in its UI and uses for the LED
 		json_add_array aps
 		for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
@@ -106,7 +166,18 @@ call)
 	log)
 		json_init
 		json_add_string kernel "$(dmesg | tail -n 300)"
-		json_add_string system "$(logread -l 100 2>/dev/null)"
+		json_add_string system "$(logread -l 300 2>/dev/null)"
+		# the hostapd instances capagent starts write here (no keys)
+		json_add_string vap "$(for f in /tmp/vap-*.log; do
+			[ -f "$f" ] || continue
+			echo "== $f"
+			tail -n 600 "$f"
+		done 2>/dev/null |
+			sed -E 's/((passphrase|sae_password|wpa_psk|psk) *[=:] *).*/\1<hidden>/I')"
+		# capagent DEBUG=1: raw manager messages, only those without key
+		# material (management frames, association, DELSTA, EAPOL)
+		json_add_string msgs "$(grep -E '^[0-9]+ (assoc2018|mgmt2019|assocresp|delsta201a|eapol201[bc]) ' \
+			/tmp/capagent-msgs.log 2>/dev/null | tail -n 60)"
 		json_dump
 		;;
 	esac

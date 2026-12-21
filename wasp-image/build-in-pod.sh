@@ -28,6 +28,17 @@ git describe --tags --always
 grep -q avm_fritzx490-wasp target/linux/ath79/image/generic.mk ||
 	patch -p1 < /cfg/0001-ath79-add-avm-fritzx490-wasp.patch
 cp /cfg/qca9558_avm_fritzx490-wasp.dts target/linux/ath79/dts/
+# OpenWrt packages (capagent) and the external-RSN hostapd patches for the
+# CAPsMAN CAP mode (wasp-image/package, wasp-image/patches/hostapd)
+rm -rf /tmp/extra && mkdir /tmp/extra
+base64 -d /cfg/extra.tar.b64 | tar xf - -C /tmp/extra
+for p in /tmp/extra/package/*; do
+	rm -rf package/\$(basename \$p) && cp -r \$p package/
+done
+rm -f package/network/services/hostapd/patches/999*.patch
+cp /tmp/extra/patches/hostapd/*.patch package/network/services/hostapd/patches/
+grep -q '^CONFIG_EXTERNAL_RSN_AUTH=y' package/network/services/hostapd/files/hostapd-full.config ||
+	echo CONFIG_EXTERNAL_RSN_AUTH=y >> package/network/services/hostapd/files/hostapd-full.config
 cp /cfg/config.seed .config
 # rootfs overlay (wasp-image/rootfs, packed by tools/mk-k3s-build.py)
 rm -rf files && mkdir files

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 14:26:12 +0100
+Subject: [PATCH 3/5] capagent: log unknown messages; optional empty 0xE012 for
+ 0x6012
+
+---
+ native/src/main.inc | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/native/src/main.inc b/native/src/main.inc
+index a6fddd5..02bf3ef 100644
+--- a/native/src/main.inc
++++ b/native/src/main.inc
+@@ -632,9 +632,22 @@ static int run_once(struct cfg *c)
+                 }
+                 break;
+             }
++        } else if (type == 0x6012 && getenv("CAPAGENT_ACK_6012")) {
++            /* Not in the upstream message reference: RouterOS 7.25.1 sends
++             * one per radio while its interface is "selecting channel"
++             * (a configuration without a fixed channel.frequency): a scan
++             * request whose result format is unknown. Experimental:
++             * acknowledge it like 0x6016/0x600c; the manager then reports
++             * "no available channels" instead of waiting. */
++            printf("RX 0x6012 port=0x%04x len=%u -> 0xE012 (empty)\n",
++                   port, len);
++            fflush(stdout);
++            send_hdr_msg(&ssl, 0xE012, hdr + 2, NULL, 0);
+         } else if (type != TYPE_ECHO_RESP && type != TYPE_JOIN_RESP) {
+             dump_raw("other", type, port, body, len);
+-            printf("RX type=0x%04x len=%d\n", type, len);
++            printf("RX type=0x%04x port=0x%04x len=%d ", type, port, len);
++            for (int i = 0; i < len && i < 160; i++) printf("%02x", body[i]);
++            printf("\n");
+             fflush(stdout);
+         }
+     }

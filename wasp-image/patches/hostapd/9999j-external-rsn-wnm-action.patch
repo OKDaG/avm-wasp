@@ -1,0 +1,14 @@
+diff --git src/ap/ieee802_11.c src/ap/ieee802_11.c
+index 2d514a1..afb91ef 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -6924,7 +6924,8 @@ int ieee802_11_mgmt(struct hostapd_data *hapd, const u8 *buf, size_t len,
+ 		 * Auth/AssocReq so it can act on it.
+ 		 */
+ 		if (hapd->conf->external_rsn_auth && len > 25 &&
+-		    mgmt->u.action.category == WLAN_ACTION_RADIO_MEASUREMENT)
++		    (mgmt->u.action.category == WLAN_ACTION_RADIO_MEASUREMENT ||
++		     mgmt->u.action.category == WLAN_ACTION_WNM))
+ 			ext_auth_notify_assocreq(hapd, mgmt->sa,
+ 					 (const u8 *) mgmt, len);
+ #endif /* CONFIG_EXTERNAL_RSN_AUTH */

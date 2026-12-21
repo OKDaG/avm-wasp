@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 13:45:30 +0100
+Subject: [PATCH 2/5] capagent: bridge untagged datapaths into
+ CAPAGENT_UNTAGGED_BRIDGE
+
+---
+ native/src/phy.inc |  7 ++++---
+ native/src/vap.inc | 14 +++++++++++++-
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/native/src/phy.inc b/native/src/phy.inc
+index ed0fc0b..9ba202c 100644
+--- a/native/src/phy.inc
++++ b/native/src/phy.inc
+@@ -995,7 +995,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
+     for (int k = 0; k < n; k++) {
+         struct own_entry *e = rows[k];
+         char bridge[32] = "", mp[96], lnk[128];
+-        if (!e->vlan || e->applied_len != e->start_len) continue;
++        if (e->applied_len != e->start_len) continue;
+         /* Same bridge name the shared writer would use (vap_bridge_if_present
+          * honours a pre-existing br-vlanN/bond). */
+         vap_bridge_if_present(e->ifname, e->vlan, bridge, sizeof(bridge));
+@@ -1375,9 +1375,10 @@ static int vap_phy_apply(int phy, const struct cfg *c)
+         real_phy_shared(phy, c->nradios)) {
+         for (int i = 0; i < OWN_MAX; i++) {
+             struct own_entry *e = &g_own[i];
+-            if (!vap_phy_row_cfg(e, phy) || !e->vlan) continue;
++            if (!vap_phy_row_cfg(e, phy)) continue;
+             char br[32];
+-            snprintf(br, sizeof(br), "br-vlan%u", e->vlan);
++            vap_bridge_if_present(e->ifname, e->vlan, br, sizeof(br));
++            if (!br[0]) continue;
+             int bidx = if_nametoindex(br);
+             int idx = if_nametoindex(e->ifname);
+             if (bidx <= 0 || idx <= 0) continue;
+diff --git a/native/src/vap.inc b/native/src/vap.inc
+index 4600265..e945588 100644
+--- a/native/src/vap.inc
++++ b/native/src/vap.inc
+@@ -464,7 +464,19 @@ static void vap_bridge_if_present(const char *ifname, unsigned vlan,
+                                   char *out, size_t outlen)
+ {
+     out[0] = 0;
+-    if (!vlan) return;
++    if (!vlan) {
++        /* CAPAGENT_UNTAGGED_BRIDGE: a datapath without a VLAN bridges the
++         * BSS into this existing bridge (e.g. br-lan) instead of leaving it
++         * unbridged. */
++        const char *ub = getenv("CAPAGENT_UNTAGGED_BRIDGE");
++        char up[96];
++        if (ub && *ub) {
++            snprintf(up, sizeof(up), "/sys/class/net/%s/bridge", ub);
++            if (access(up, F_OK) == 0)
++                snprintf(out, outlen, "%s", ub);
++        }
++        return;
++    }
+     char br[32], p[96];
+     snprintf(br, sizeof(br), "br-vlan%u", vlan);
+     snprintf(p, sizeof(p), "/sys/class/net/%s", br);

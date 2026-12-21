@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 17:57:57 +0100
+Subject: [PATCH] capagent: extmux sockets close-on-exec
+
+hostapd instances forked by capagent inherited the extmux sockets. When one
+BSS's hostapd was restarted while another still ran, the latter kept the
+abstract name extmux.<pid>.<port> bound: "abstract bind ... failed: Address
+in use", the BSS had no control socket, EXT_AUTH_TX/EXT_AUTH_AUTHORIZE
+could not reach its hostapd, and capagent fell back to direct nl80211
+control-port TX and authorization.
+---
+ native/src/extmux.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/native/src/extmux.c b/native/src/extmux.c
+index b23b3b6..526c423 100644
+--- a/native/src/extmux.c
++++ b/native/src/extmux.c
+@@ -193,7 +193,7 @@ static int bind_ext_socket(struct extmux *m, struct extmux_vap *v)
+         mlog(m, "extmux: ext path too long for %s", v->ifname);
+         return -1;
+     }
+-    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
++    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+     if (fd < 0)
+         return -1;
+     memset(&sa, 0, sizeof(sa));
+@@ -210,7 +210,7 @@ static int bind_ext_socket(struct extmux *m, struct extmux_vap *v)
+     chmod(path, 0660);
+ 
+     /* One abstract source address per VAP so hostapd's reply is routable. */
+-    v->ctrl_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
++    v->ctrl_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+     if (v->ctrl_fd >= 0) {
+         struct sockaddr_un src;
+         char aname[64];

@@ -1,0 +1,20 @@
+diff --git src/ap/hostapd.c src/ap/hostapd.c
+index 502e007..7c35e6a 100644
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -1509,6 +1509,15 @@ int hostapd_setup_bss(struct hostapd_data *hapd, int first, bool start_beacon)
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 		hapd->interface_added = 1;
++		/*
++		 * A CAP control plane (external_rsn_auth) creates the BSS
++		 * netdevs itself. Without use_existing hostapd deletes and
++		 * re-creates such an interface, which changes its ifindex
++		 * under the control plane. Limited to external_rsn_auth so
++		 * that a locally managed AP behaves as before.
++		 */
++		if (conf->external_rsn_auth)
++			use_existing = true;
+ 		if (hostapd_if_add(hapd->iface->bss[0], WPA_IF_AP_BSS,
+ 				   conf->iface, addr, hapd,
+ 				   &hapd->drv_priv, force_ifname, if_addr,

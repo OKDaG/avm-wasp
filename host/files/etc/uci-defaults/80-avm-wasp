@@ -102,6 +102,17 @@ if [ -f /etc/config/wasp ] && ! uci -q get wasp.5g >/dev/null; then
 	UCI
 fi
 
+# CAPsMAN settings on boxes set up before they came (off)
+if [ -f /etc/config/wasp ] && ! uci -q get wasp.capsman >/dev/null; then
+	uci -q batch <<-'UCI'
+	set wasp.capsman=capsman
+	set wasp.capsman.enabled='0'
+	set wasp.capsman.manager=''
+	set wasp.capsman.identity=''
+	commit wasp
+	UCI
+fi
+
 if ! uci -q get firewall.wasp >/dev/null; then
 	uci -q batch <<-'UCI'
 	set firewall.wasp=zone

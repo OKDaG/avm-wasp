@@ -1,0 +1,129 @@
+external_rsn_auth: STA state for manager Auth, hostapd's AssocResp with FT IEs
+
+With external_rsn_auth the CAPsMAN manager answers Open System and SAE
+Authentication and runs the (FT) 4-way handshake. hostapd keeps building the
+(Re)Association Response (AID, rates, HT/VHT), so two things were missing:
+
+- EXT_AUTH_MGMT_TX of a successful final Authentication frame (transaction 2,
+  status 0, Open System or SAE) now creates the STA entry and marks it
+  authenticated; before, the station's Association Request was rejected with
+  "Station tried to associate before authentication".
+- For an FT initial mobility domain association (station sends an MDE),
+  send_assoc_resp() adds the manager's MDE (from external_rsn_ie) and an FTE
+  with R1KH-ID and R0KH-ID = own address, as RouterOS 7.25.1 does in its own
+  AssocResp. The manager's AssocResp is dropped in EXT_AUTH_MGMT_TX when
+  hostapd already accepted the station: it carries its own AID and no HT/VHT
+  elements.
+
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5419,6 +5419,47 @@
+ 		}
+ 	}
+ #endif /* CONFIG_IEEE80211R_AP */
++#ifdef CONFIG_EXTERNAL_RSN_AUTH
++	/*
++	 * FT initial mobility domain association with an external RSN
++	 * authenticator (the CAPsMAN manager runs the FT 4-way handshake):
++	 * hostapd has no FT key hierarchy, so it writes what the station
++	 * needs from this frame itself: the manager's MDE (external_rsn_ie)
++	 * and an FTE with R1KH-ID and R0KH-ID; MIC, ANonce and SNonce are zero
++	 * here.  RouterOS 7.25.1 uses the BSSID for both key holder IDs (its
++	 * own AssocResp shows that).  The manager's AssocResp for the station
++	 * is dropped in EXT_AUTH_MGMT_TX.
++	 */
++	if (sta && status_code == WLAN_STATUS_SUCCESS &&
++	    hapd->conf->external_rsn_auth &&
++	    get_ie(ies, ies_len, WLAN_EID_MOBILITY_DOMAIN)) {
++		const u8 *mde = get_ie(hapd->conf->external_rsn_ie,
++				       hapd->conf->external_rsn_ie_len,
++				       WLAN_EID_MOBILITY_DOMAIN);
++
++		if (mde && mde[1] == MOBILITY_DOMAIN_ID_LEN + 1 &&
++		    buf + buflen - p >= 2 + 3 + 2 + 82 + 2 * (2 + ETH_ALEN)) {
++			os_memcpy(p, mde, 2 + mde[1]);
++			p += 2 + mde[1];
++			*p++ = WLAN_EID_FAST_BSS_TRANSITION;
++			*p++ = 82 + 2 * (2 + ETH_ALEN);
++			os_memset(p, 0, 82); /* MIC Control, MIC, ANonce, SNonce */
++			p += 82;
++			*p++ = FTIE_SUBELEM_R1KH_ID;
++			*p++ = FT_R1KH_ID_LEN;
++			os_memcpy(p, hapd->own_addr, ETH_ALEN);
++			p += ETH_ALEN;
++			*p++ = FTIE_SUBELEM_R0KH_ID;
++			*p++ = ETH_ALEN;
++			os_memcpy(p, hapd->own_addr, ETH_ALEN);
++			p += ETH_ALEN;
++			wpa_printf(MSG_DEBUG,
++				   "EXT-AUTH: FT station " MACSTR
++				   ": MDE and FTE added to the AssocResp",
++				   MAC2STR(sta->addr));
++		}
++	}
++#endif /* CONFIG_EXTERNAL_RSN_AUTH */
+ #ifdef CONFIG_FILS
+ 	if (sta && status_code == WLAN_STATUS_SUCCESS &&
+ 	    (sta->auth_alg == WLAN_AUTH_FILS_SK ||
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -4213,6 +4213,59 @@
+ 			os_memcpy(buf + 16, hapd->own_addr, ETH_ALEN);
+ 	}
+ 
++	if (len >= IEEE80211_HDRLEN + 6) {
++		u16 fc = WPA_GET_LE16(buf);
++		u16 stype = WLAN_FC_GET_STYPE(fc);
++		u16 alg = WPA_GET_LE16(buf + IEEE80211_HDRLEN);
++		struct sta_info *sta;
++
++		/*
++		 * The manager answers Open System and SAE Authentication itself
++		 * (hostapd has no SAE password).  Record a successful final
++		 * Authentication frame before it goes out, or the station's
++		 * Association Request finds no authenticated STA entry
++		 * ("Station tried to associate before authentication").
++		 */
++		if (WLAN_FC_GET_TYPE(fc) == WLAN_FC_TYPE_MGMT &&
++		    stype == WLAN_FC_STYPE_AUTH &&
++		    (alg == WLAN_AUTH_OPEN || alg == WLAN_AUTH_SAE) &&
++		    WPA_GET_LE16(buf + IEEE80211_HDRLEN + 2) == 2 &&
++		    WPA_GET_LE16(buf + IEEE80211_HDRLEN + 4) ==
++		    WLAN_STATUS_SUCCESS) {
++			sta = ap_get_sta(hapd, buf + 4);
++			if (!sta)
++				sta = ap_sta_add(hapd, buf + 4);
++			if (sta) {
++				sta->flags |= WLAN_STA_AUTH;
++				sta->flags &= ~WLAN_STA_PREAUTH;
++				sta->auth_alg = alg;
++				wpa_printf(MSG_INFO, "EXT-AUTH: " MACSTR
++					   " authenticated by the manager (alg %u)",
++					   MAC2STR(sta->addr), alg);
++			}
++		}
++
++		if (WLAN_FC_GET_TYPE(fc) == WLAN_FC_TYPE_MGMT &&
++		    (stype == WLAN_FC_STYPE_ASSOC_RESP ||
++		     stype == WLAN_FC_STYPE_REASSOC_RESP) &&
++		    (sta = ap_get_sta(hapd, buf + 4)) &&
++		    (sta->flags & WLAN_STA_ASSOC_REQ_OK)) {
++			wpa_printf(MSG_DEBUG,
++				   "EXT-AUTH: " MACSTR
++				   ": manager AssocResp not sent (hostapd's was)",
++				   MAC2STR(sta->addr));
++			/*
++			 * hostapd already sent its complete (Re)Association
++			 * Response (with MDE and FTE for an FT station, see
++			 * send_assoc_resp()); the manager's template has its
++			 * own AID and no HT/VHT elements and would be a
++			 * second, inconsistent one.
++			 */
++			os_free(buf);
++			return 0;
++		}
++	}
++
+ 	wpa_hexdump(MSG_DEBUG, "EXT-AUTH: mgmt TX", buf, len);
+ 	ret = hostapd_drv_send_mlme(hapd, buf, len, 0, NULL, 0, 0);
+ 	wpa_printf(MSG_DEBUG, "EXT-AUTH: mgmt TX subtype=%u len=%lu ret=%d",

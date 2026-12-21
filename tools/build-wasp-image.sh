@@ -28,6 +28,8 @@ docker run --rm ${plat:+--platform $plat} -v "$here:/repo:ro" -v avm-wasp-build:
 			$w/files/target/linux/ath79/dts/qca9558_avm_fritzx490-wasp.dts /cfg/
 		tar -C $w/rootfs --owner=0 --group=0 --numeric-owner -cf - . |
 			base64 > /cfg/rootfs.tar.b64
+		tar -C $w --owner=0 --group=0 --numeric-owner -cf - package patches/hostapd |
+			base64 > /cfg/extra.tar.b64
 		sh /cfg/build-in-pod.sh
 		cp /build/out/wasp-image.bin /deploy/
 	'

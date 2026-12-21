@@ -6,9 +6,11 @@
 #   wasp-push log         the WASP's kernel log, then its system log
 #   wasp-push caldata     ath9k EEPROM from urlader (2.4 GHz)
 #   wasp-push caldata5g   QCA988x calibration from urlader (5 GHz)
-#   wasp-push wireless    /etc/config/wireless built from /etc/config/wasp
+#   wasp-push wireless    /etc/config/wireless built from /etc/config/wasp,
+#                         then the CAPsMAN settings (section capsman)
 #   wasp-push all         all three
-#   wasp-push config      only print the wireless config that would be pushed
+#   wasp-push config      only print the wireless and CAPsMAN config that
+#                         would be pushed
 
 . /usr/share/libubox/jshn.sh
 . /lib/functions.sh
@@ -147,11 +149,37 @@ radio_config() {
 	EOF
 }
 
+# the radios without access points: CAPsMAN (capagent) runs them
+cap_radio_config() {
+	cat <<-EOF
+
+	config wifi-device '$1'
+		option type 'mac80211'
+		option path '$2'
+		option band '$3'
+		option country 'DE'
+		option disabled '1'
+	EOF
+}
+
+# section capsman is on
+capsman_on() {
+	local on
+	config_get_bool on capsman enabled 0
+	[ $on = 1 ]
+}
+
 # /etc/config/wireless for the WASP, from the sections radio '2g' and
 # radio '5g' of /etc/config/wasp
 wireless_config() {
 	config_load wasp
 	echo "# Pushed by the host (wasp-push), built from its /etc/config/wasp."
+	if capsman_on; then
+		echo "# The radios are run by a CAPsMAN (capagent)."
+		cap_radio_config radio0 platform/ahb/18100000.wmac 2g
+		cap_radio_config radio1 pci0000:00/0000:00:00.0 5g
+		return
+	fi
 	radio_config 2g radio0 platform/ahb/18100000.wmac 2g \
 		"1 2 3 4 5 6 7 8 9 10 11 12 13" "HT20 HT40" HT20
 	# DE: 36-64 and 100-140 (52 and up with DFS)
@@ -160,22 +188,67 @@ wireless_config() {
 		"VHT20 VHT40 VHT80" VHT80
 }
 
+# /etc/cap/capagent.conf for the WASP from section capsman (NAME=value
+# lines, which the WASP checks); nothing when CAPsMAN is off
+capsman_config() {
+	local manager identity h l p
+	config_load wasp
+	capsman_on || return 0
+	config_get manager capsman manager
+	config_get identity capsman identity
+	[ -n "$identity" ] || identity=$(uci -q get system.@system[0].hostname)
+	case "$manager" in *[!0-9A-Fa-f.:,]*) manager= ;; esac
+	identity=$(printf '%s' "$identity" | tr -c 'A-Za-z0-9._-' '-')
+	echo "MANAGER=${manager:-auto}"
+	echo "IDENTITY=${identity:-OpenWrt}"
+	echo "COUNTRY=DE"
+	# the WASP logs under its own name to the host's remote log server
+	h=$(uci -q get system.@system[0].hostname)
+	h=$(printf '%s' "$h" | tr -c 'A-Za-z0-9.-' '-')
+	echo "HOSTNAME=${h:-OpenWrt}-wasp"
+	l=$(uci -q get system.@system[0].log_ip)
+	case "$l" in ''|*[!0-9A-Fa-f.:]*) ;; *)
+		echo "LOG_IP=$l"
+		p=$(uci -q get system.@system[0].log_port)
+		case "$p" in ''|*[!0-9]*) p=514 ;; esac
+		echo "LOG_PORT=$p"
+		case "$(uci -q get system.@system[0].log_proto)" in
+		tcp) echo "LOG_PROTO=tcp" ;; *) echo "LOG_PROTO=udp" ;; esac
+	esac
+	return 0
+}
+
+# the wireless config, then the CAPsMAN settings; a WASP image without
+# CAPsMAN support only matters when CAPsMAN is on
 push_wireless() {
+	local r r2 c
 	json_init; json_add_string config "$(wireless_config)"
-	call wireless "$(json_dump)"
+	r=$(call wireless "$(json_dump)")
+	case "$r" in *'"ok":true'*) ;; *) echo "$r"; return 1 ;; esac
+	c=$(capsman_config)
+	json_init; json_add_string config "$c"
+	r2=$(call capsman "$(json_dump)")
+	if [ -z "$c" ]; then
+		echo "$r"
+	else
+		echo "$r2"
+	fi
 }
 
 case "${1:-all}" in
 status) call status '{}' ;;
 log)
 	json_load "$(call log '{}')" && json_select result && json_select 2 || exit 1
-	json_get_var k kernel; json_get_var l system
+	json_get_var k kernel; json_get_var l system; json_get_var v vap
 	printf '%s\n--- system log ---\n%s\n' "$k" "$l"
+	[ -n "$v" ] && printf -- '--- hostapd (CAPsMAN) ---\n%s\n' "$v"
+	json_get_var m msgs
+	[ -n "$m" ] && printf -- '--- capagent messages ---\n%s\n' "$m"
 	exit 0 ;;
 caldata) push_caldata ;;
 caldata5g) push_caldata5g ;;
 wireless) push_wireless ;;
-config) wireless_config; exit 0 ;;
+config) wireless_config; echo "# CAPsMAN:"; capsman_config; exit 0 ;;
 all) push_caldata; echo; push_caldata5g; echo; push_wireless ;;
 *) echo "usage: $0 [status|log|caldata|caldata5g|wireless|config|all]" >&2; exit 1 ;;
 esac

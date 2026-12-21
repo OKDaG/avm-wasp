@@ -8,8 +8,14 @@ CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y
 CONFIG_PACKAGE_kmod-ath9k=y
 CONFIG_PACKAGE_kmod-ath10k-ct=y
 CONFIG_PACKAGE_ath10k-firmware-qca988x-ct=y
-CONFIG_PACKAGE_wpad-basic-mbedtls=y
+# full wpad: the CAPsMAN mode needs CONFIG_EXTERNAL_RSN_AUTH (set in
+# hostapd-full.config by build-in-pod.sh), as upstream capagent builds it
+# CONFIG_PACKAGE_wpad-basic-mbedtls is not set
+CONFIG_PACKAGE_wpad-mbedtls=y
 CONFIG_PACKAGE_uhttpd=y
 CONFIG_PACKAGE_uhttpd-mod-ubus=y
 CONFIG_PACKAGE_rpcd=y
 # CONFIG_PACKAGE_dropbear is not set
+# CAP of a RouterOS CAPsMAN (wasp-image/package/capagent)
+CONFIG_PACKAGE_capagent=y
+CONFIG_MBEDTLS_CCM_C=y

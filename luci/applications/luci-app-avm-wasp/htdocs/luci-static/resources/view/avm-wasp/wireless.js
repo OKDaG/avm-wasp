@@ -65,6 +65,10 @@ function statusNode(st) {
 		rows.push([ _('Access point'), _('off') ]);
 	if (st.state == 'running' && st.wasp && st.wasp.pci5g === false)
 		rows.push([ _('5 GHz'), _('radio not found') ]);
+	if (st.wasp && st.wasp.capsman)
+		rows.push([ _('CAPsMAN'), st.wasp.capagent ?
+			_('CAP running, address %s').format(st.wasp.address || _('none yet')) :
+			_('CAP not running') ]);
 	aps.forEach(function(ap) {
 		rows.push([ ap.band == '5g' ? _('Access point 5 GHz') : ap.band == '2g' ? _('Access point 2.4 GHz') : _('Access point'),
 			'%s (%s)'.format(ap.ssid, ap.ifname) ]);
@@ -306,6 +310,22 @@ return view.extend({
 			_('Off: the WASP is powered down and there is no wireless at all.'));
 		o.rmempty = false;
 		o.default = '1';
+
+		s = m.section(form.NamedSection, 'capsman', 'capsman', _('CAPsMAN'),
+			_('The box can also be a CAP of a MikroTik RouterOS 7 CAPsMAN (WiFi manager): the manager then sets network names, security and channels of both radios, and the access point settings below rest. The WASP takes an address from DHCP in the LAN to reach the manager.'));
+		s.addremove = false;
+		o = s.option(form.Flag, 'enabled', _('Run the radios by CAPsMAN'));
+		o.rmempty = false;
+		o.default = '0';
+		o = s.option(form.Value, 'manager', _('Manager address'),
+			_('Empty: find the manager in the LAN by CAPsMAN discovery.'));
+		o.datatype = 'ipaddr';
+		o.placeholder = _('discovery');
+		o.depends('enabled', '1');
+		o = s.option(form.Value, 'identity', _('Name of the CAP'),
+			_('Shown on the manager. Empty: the host name of this box.'));
+		o.datatype = 'hostname';
+		o.depends('enabled', '1');
 
 		radioSection(m, '2g', _('2.4 GHz'));
 		radioSection(m, '5g', _('5 GHz'));
