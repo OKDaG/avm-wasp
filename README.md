@@ -196,6 +196,36 @@ uci commit; /etc/init.d/odhcpd disable; reboot
 Then plug it into your network; it gets an address from your router, and
 its IPv6 link-local address still reaches it directly from the PC.
 
+## Wireless client (uplink)
+
+The box can also hang on another wireless network as a client and bridge its
+LAN into it, like a cable would: the box, its LAN ports and its own access
+points then sit in that network. **Network > Wireless**, section **Uplink**:
+band, network name, optionally the access point's BSSID, encryption and
+password. The same as `uci`:
+
+```sh
+uci set wasp.uplink.enabled=1
+uci set wasp.uplink.band=5g
+uci set wasp.uplink.ssid='Other network'
+uci set wasp.uplink.key='its password'
+uci commit wasp
+```
+
+- The client sends 4-address frames (WDS), the only way to bridge a wireless
+  client. The other access point must accept them: OpenWrt does with `wds 1`
+  on its access point; others may connect the client and pass no traffic.
+  For a MikroTik access point on the RouterOS 7 `wifi` package the manual
+  documents 4-address frames only for its own `station-bridge` clients.
+- The box's access point on the same band moves to the uplink's channel and
+  stays off while the uplink is not connected.
+- Unplug the box's own cable to the same network first. With an uplink the
+  WASP turns on spanning tree on its bridge, which blocks such a loop when
+  the BPDUs get through, but a network without spanning tree can see a short
+  storm before that.
+- `wasp-push status` and LuCI show whether the uplink is connected, its
+  signal and rates.
+
 ## Updating
 
 - **OpenWrt**: always flash an image made with `tools/mk-wasp-sysupgrade.sh`

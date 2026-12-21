@@ -102,6 +102,20 @@ if [ -f /etc/config/wasp ] && ! uci -q get wasp.5g >/dev/null; then
 	UCI
 fi
 
+# the uplink (wireless client) on boxes set up before it came
+if [ -f /etc/config/wasp ] && ! uci -q get wasp.uplink >/dev/null; then
+	uci -q batch <<-'UCI'
+	set wasp.uplink=uplink
+	set wasp.uplink.enabled='0'
+	set wasp.uplink.band='5g'
+	set wasp.uplink.ssid=''
+	set wasp.uplink.bssid=''
+	set wasp.uplink.encryption='sae-mixed'
+	set wasp.uplink.key=''
+	commit wasp
+	UCI
+fi
+
 if ! uci -q get firewall.wasp >/dev/null; then
 	uci -q batch <<-'UCI'
 	set firewall.wasp=zone

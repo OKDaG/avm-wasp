@@ -35,3 +35,17 @@ config radio '5g'
 	option htmode 'VHT80'
 	# maximum transmit power in dBm; empty: as much as allowed
 	option txpower ''
+
+config uplink 'uplink'
+	# connect the box to another wireless network as a client and bridge
+	# its LAN into it (4-address frames: the access point must accept them)
+	option enabled '0'
+	# the band to connect on: 2g or 5g; an access point of this box on the
+	# same band follows the uplink's channel
+	option band '5g'
+	option ssid ''
+	# only this access point (empty: any with the SSID)
+	option bssid ''
+	# psk2+ccmp (WPA2), sae-mixed (WPA2/WPA3) or sae (WPA3)
+	option encryption 'sae-mixed'
+	option key ''

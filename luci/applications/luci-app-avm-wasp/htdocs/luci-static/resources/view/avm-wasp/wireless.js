@@ -51,7 +51,7 @@ function statusNode(st) {
 		error: _('error'),
 		off: _('off')
 	};
-	var rows = [], aps;
+	var rows = [], aps, up;
 
 	if (!st)
 		return E('em', {}, _('The WASP service has not reported yet.'));
@@ -73,6 +73,18 @@ function statusNode(st) {
 			rows.push([ _('Transmit power'), '%s dBm'.format(ap.txpower) ]);
 		rows.push([ _('Clients'), String(ap.clients) ]);
 	});
+	up = st.wasp && st.wasp.uplink;
+	if (st.state == 'running' && up) {
+		rows.push([ _('Uplink'), up.connected ?
+			E('strong', { 'style': 'color:#2a7d2a' }, _('connected to %s (%s)').format(up.ssid, up.bssid)) :
+			E('strong', { 'style': 'color:#b32d2d' }, _('not connected')) ]);
+		if (up.connected) {
+			rows.push([ _('Uplink frequency'), '%s MHz'.format(up.freq) ]);
+			rows.push([ _('Uplink signal'), '%s dBm'.format(up.signal) ]);
+			if (up.rx || up.tx)
+				rows.push([ _('Uplink rate'), _('%s receive, %s send').format(up.rx || '-', up.tx || '-') ]);
+		}
+	}
 	return E('table', { 'class': 'table' }, rows.map(function(r) {
 		return E('tr', { 'class': 'tr' }, [
 			E('td', { 'class': 'td left', 'width': '33%' }, r[0]),
@@ -274,6 +286,56 @@ function radioSection(m, band, title) {
 	});
 }
 
+/*
+ * The uplink (section uplink 'uplink'): the box as a client of another
+ * wireless network, its LAN bridged into it with 4-address frames.
+ */
+function uplinkSection(m) {
+	var s = m.section(form.NamedSection, 'uplink', 'uplink', _('Uplink (wireless client)'),
+		_('Connects this box to another wireless network and bridges its LAN into it, so the box and everything on it sit in that network. The other access point must accept 4-address frames (WDS); many do not, and then the uplink connects but passes no traffic. Do not also connect this box to the same network by cable: the WASP turns on spanning tree to block the loop, but a network without spanning tree can still see a short storm. An access point of this box on the same band follows the uplink\'s channel and stays off while the uplink is not connected.'));
+	var o;
+
+	s.addremove = false;
+
+	o = s.option(form.Flag, 'enabled', _('Enable'));
+	o.rmempty = false;
+	o.default = '0';
+
+	o = s.option(form.ListValue, 'band', _('Band'));
+	o.value('5g', _('5 GHz'));
+	o.value('2g', _('2.4 GHz'));
+	o.default = '5g';
+
+	o = s.option(form.Value, 'ssid', _('Network name (SSID)'));
+	o.datatype = 'maxlength(32)';
+	o.rmempty = false;
+
+	o = s.option(form.Value, 'bssid', _('Access point (BSSID)'),
+		_('Optional: only this access point. Empty: any with the network name.'));
+	o.datatype = 'macaddr';
+	o.placeholder = _('any');
+
+	o = s.option(form.ListValue, 'encryption', _('Encryption'));
+	o.value('psk2+ccmp', _('WPA2-PSK'));
+	o.value('sae-mixed', _('WPA2-PSK/WPA3-SAE mixed mode'));
+	o.value('sae', _('WPA3-SAE'));
+	o.default = 'sae-mixed';
+
+	o = s.option(form.Value, 'key', _('Password'),
+		_('8 to 63 characters. Without one the uplink stays off.'));
+	o.password = true;
+	o.rmempty = false;
+	o.validate = function(id, v) {
+		if (!v.length)
+			return true;
+		if (v.length < 8 || v.length > 63)
+			return _('8 to 63 characters');
+		if (!/^[\x20-\x7e]*$/.test(v))
+			return _('Only printable ASCII characters');
+		return true;
+	};
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([ readStatus(), readFw() ]);
@@ -309,6 +371,7 @@ return view.extend({
 
 		radioSection(m, '2g', _('2.4 GHz'));
 		radioSection(m, '5g', _('5 GHz'));
+		uplinkSection(m);
 
 		s = m.section(form.NamedSection, 'main', 'wasp', _('Boot files'));
 		o = s.option(form.DummyValue, '_fw');

@@ -71,7 +71,18 @@ call)
 		[ -n "$cfg" ] || reply_error "config expected"
 		printf "%s\n" "$cfg" > /etc/config/wireless.tmp &&
 			mv /etc/config/wireless.tmp /etc/config/wireless || reply_error "write failed"
-		( sleep 1; wifi reload ) </dev/null >/dev/null 2>&1 &
+		# With an uplink (a client bridged with the LAN) the box may also hang
+		# on the same network by cable: spanning tree on the bridge then
+		# blocks the loop. Without one it stays off (no forwarding delay).
+		stp=0
+		printf "%s\n" "$cfg" | grep -q "option mode 'sta'" && stp=1
+		br=$(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.name='br-lan'\$/\1/p" | head -n 1)
+		netreload=
+		if [ -n "$br" ] && [ "$(uci -q get "network.$br.stp")" != "$stp" ]; then
+			uci set "network.$br.stp=$stp" && uci commit network && netreload=1
+		fi
+		( sleep 1; [ -n "$netreload" ] && /etc/init.d/network reload; wifi reload ) \
+			</dev/null >/dev/null 2>&1 &
 		json_init; json_add_boolean ok 1; json_dump
 		;;
 	status)
@@ -89,9 +100,11 @@ call)
 		for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
 			info=$(iw dev "$ifc" info 2>/dev/null)
 			echo "$info" | grep -q "type AP" || continue
+			ch=$(echo "$info" | awk '/channel/{print $2; exit}')
+			# not sending (e.g. waiting for the uplink on its radio)
+			[ -n "$ch" ] || continue
 			json_add_object
 			json_add_string ifname "$ifc"
-			ch=$(echo "$info" | awk '/channel/{print $2; exit}')
 			json_add_string band "$([ "${ch:-0}" -gt 14 ] && echo 5g || echo 2g)"
 			json_add_string ssid "$(echo "$info" | sed -n 's/^[[:space:]]*ssid //p')"
 			json_add_int channel "$ch"
@@ -101,6 +114,27 @@ call)
 			json_close_object
 		done
 		json_close_array
+		# the uplink: a client interface, connected or not
+		for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+			info=$(iw dev "$ifc" info 2>/dev/null)
+			echo "$info" | grep -q "type managed" || continue
+			link=$(iw dev "$ifc" link 2>/dev/null)
+			json_add_object uplink
+			json_add_string ifname "$ifc"
+			if echo "$link" | grep -q '^Connected to'; then
+				json_add_boolean connected 1
+				json_add_string bssid "$(echo "$link" | awk '/^Connected to/{print $3; exit}')"
+				json_add_string ssid "$(echo "$link" | sed -n 's/^[[:space:]]*SSID: //p')"
+				json_add_string freq "$(echo "$link" | awk '/freq:/{print $2; exit}')"
+				json_add_string signal "$(echo "$link" | awk '/signal:/{print $2; exit}')"
+				json_add_string rx "$(echo "$link" | sed -n 's/^[[:space:]]*rx bitrate: \([0-9.]* MBit\/s\).*/\1/p')"
+				json_add_string tx "$(echo "$link" | sed -n 's/^[[:space:]]*tx bitrate: \([0-9.]* MBit\/s\).*/\1/p')"
+			else
+				json_add_boolean connected 0
+			fi
+			json_close_object
+			break
+		done
 		json_dump
 		;;
 	log)

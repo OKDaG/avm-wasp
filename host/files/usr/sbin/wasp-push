@@ -99,11 +99,31 @@ pick() {
 	echo "$4"
 }
 
+# the uplink (section uplink 'uplink'): sets UP_BAND to its band when it is
+# switched on and complete, and UP_SSID, UP_BSSID, UP_ENC, UP_KEY
+uplink_vars() {
+	local e
+	UP_BAND=
+	config_get_bool e uplink enabled 0
+	[ "$e" = 1 ] || return 0
+	config_get UP_SSID uplink ssid
+	config_get UP_BSSID uplink bssid
+	config_get UP_KEY uplink key
+	UP_ENC=$(pick uplink encryption "psk2+ccmp sae-mixed sae" sae-mixed)
+	[ -n "$UP_SSID" ] && [ ${#UP_KEY} -ge 8 ] && [ ${#UP_KEY} -le 63 ] || return 0
+	case "$UP_BSSID" in
+	"") ;;
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+	*) UP_BSSID= ;;
+	esac
+	UP_BAND=$(pick uplink band "2g 5g" 5g)
+}
+
 # wifi-device and wifi-iface for one radio: radio_config <section> <radio>
 # <path> <band> <channels> <htmodes> <default htmode>
 radio_config() {
 	local sec=$1 radio=$2 path=$3 band=$4
-	local disabled ssid key enc mode channel htmode txpower
+	local disabled ssid key enc mode channel htmode txpower ap_disabled
 
 	config_get_bool disabled $sec disabled 1
 	config_get ssid $sec ssid OpenWrt
@@ -118,6 +138,9 @@ radio_config() {
 	# no AP without a usable password
 	[ ${#key} -ge 8 ] && [ ${#key} -le 63 ] || disabled=1
 	[ -n "$ssid" ] || disabled=1
+	# the radio runs for the uplink even with its access point off
+	ap_disabled=$disabled
+	[ "$UP_BAND" = "$band" ] && disabled=0
 
 	cat <<-EOF
 
@@ -141,16 +164,33 @@ radio_config() {
 		option device '$radio'
 		option network 'lan'
 		option mode 'ap'
+		option disabled '$ap_disabled'
 		option ssid $(q "$ssid")
 		option encryption '$enc'
 		option key $(q "$key")
 	EOF
+	[ "$UP_BAND" = "$band" ] || return 0
+	# the uplink: a client sending 4-address frames, bridged with the LAN
+	cat <<-EOF
+
+	config wifi-iface 'uplink'
+		option device '$radio'
+		option network 'lan'
+		option mode 'sta'
+		option wds '1'
+		option ssid $(q "$UP_SSID")
+		option encryption '$UP_ENC'
+		option key $(q "$UP_KEY")
+	EOF
+	[ -n "$UP_BSSID" ] && printf "\toption bssid '%s'\n" "$UP_BSSID"
+	return 0
 }
 
-# /etc/config/wireless for the WASP, from the sections radio '2g' and
-# radio '5g' of /etc/config/wasp
+# /etc/config/wireless for the WASP, from the sections radio '2g',
+# radio '5g' and uplink 'uplink' of /etc/config/wasp
 wireless_config() {
 	config_load wasp
+	uplink_vars
 	echo "# Pushed by the host (wasp-push), built from its /etc/config/wasp."
 	radio_config 2g radio0 platform/ahb/18100000.wmac 2g \
 		"1 2 3 4 5 6 7 8 9 10 11 12 13" "HT20 HT40" HT20
