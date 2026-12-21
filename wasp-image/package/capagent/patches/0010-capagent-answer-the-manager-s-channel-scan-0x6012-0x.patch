@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Mon, 21 Dec 2026 19:43:46 +0100
+Subject: [PATCH] capagent: answer the manager's channel scan 0x6012; 0x61 is
+ power
+
+- 0x6012 (RouterOS 7.25.1 channel choice with more than one candidate):
+  reply with one 0xE012 whose body is the 0x0a descriptor this CAP
+  announced for the chosen candidate (first non-DFS one the radio has),
+  or an error (0x0001/0x0002) when band/width is not supported. An empty
+  0xE012 counts as failure ("no available channels").
+- 0x61 is a power in dBm, not the frequency: in the create response
+  (d00b) the highest power the regulatory domain allows on the current
+  channel (iw phy info; shown as current-max-reg-power), in the 0x6027
+  poll reply the interface's current tx power (iw dev info; shown as
+  tx-power). RouterOS showed 2412/5180 there.
+---
+ native/src/channels.inc | 110 ++++++++++++++++++++++++++++++++++++++--
+ native/src/main.inc     |  28 +++++-----
+ native/src/stats.inc    |  37 ++++++++++++++
+ native/src/util.inc     |  25 +++++++++
+ 4 files changed, 179 insertions(+), 21 deletions(-)
+
+diff --git a/native/src/channels.inc b/native/src/channels.inc
+index 983c32b..7d18955 100644
+--- a/native/src/channels.inc
++++ b/native/src/channels.inc
+@@ -49,6 +49,103 @@ static uint32_t c40_for(uint32_t f)
+     return (((ch - 36) % 8) < 4) ? f + 10 : f - 10;
+ }
+ 
++/* Centre (0x0d) of the descriptor add_channel_tlvs() announces for a
++ * primary frequency, band and width; 0 when it announces none.  The scan
++ * reply must repeat such a descriptor field for field. */
++static uint32_t scan_desc_centre(uint32_t f, uint8_t band, uint8_t w)
++{
++    int ax = getenv("CAPAGENT_ANNOUNCE_AX") != NULL;
++    if (f < 3000) {
++        if (band != 0x81 && band != 0x82 && !(ax && band == 0x84)) return 0;
++        if (w == 1) return f;
++        if (w == 2 && band != 0x81 && f >= 2412 && f <= 2472)
++            return c40_for(f);
++        return 0;
++    }
++    if (f < 5925) {
++        if (band != 0x01 && band != 0x02 && band != 0x03 &&
++            !(ax && band == 0x04)) return 0;
++        if (w == 1) return f;
++        if (band == 0x01) return 0;
++        if (w == 2 && f >= 5180 && f <= 5885) return c40_for(f);
++        if (w == 3 && band != 0x02 && ccfi80(f) != f) return ccfi80(f);
++        return 0;
++    }
++    if (band != band6_code()) return 0;
++    switch (w) {
++    case 1: return f;
++    case 2: return c40_6g(f);
++    case 3: return c80_6g(f);
++    case 5: return c160_6g(f);
++    }
++    return 0;
++}
++
++/* Reply to the manager's channel scan 0x6012 (RouterOS 7.25.1).  The
++ * manager sends it while choosing a channel from more than one candidate:
++ * 0x05 = candidate primary frequencies, 0x0a = {0x10 band, 0x0c width}.
++ * It expects exactly one 0xE012 with the same header whose body is one
++ * 0x0a descriptor equal, field for field, to one of the candidates (which
++ * are the descriptors this CAP announced).  An empty body or an error
++ * (0x0001 code, 0x0002 text) counts as failure: the manager then blocks all
++ * candidates for about 30 s and reports "no available channels".  No
++ * per-channel 0x2013 reports are sent; the manager ignores them while it
++ * chooses a channel.  The choice is the first candidate the radio has that
++ * is not a DFS channel, else the first candidate the radio has. */
++static void send_hdr_msg(mbedtls_ssl_context *ssl, uint16_t type,
++                         const uint8_t hdr[10], const uint8_t *body, uint16_t len);
++
++static void scan_reply(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
++                       int phy, const uint8_t *req, uint16_t reqlen)
++{
++    const uint8_t *fl = NULL, *mode = NULL, *v;
++    uint16_t fll = 0, model = 0, vl;
++    uint8_t band = 0, w = 1, body[64];
++    uint32_t pick = 0, centre = 0;
++    const char *err = NULL;
++    size_t n = 0;
++
++    find_el(req, reqlen, 0x05, &fl, &fll);
++    if (find_el(req, reqlen, 0x0a, &mode, &model)) {
++        if (find_el(mode, model, 0x10, &v, &vl) && vl == 1) band = v[0];
++        if (find_el(mode, model, 0x0c, &v, &vl) && vl == 1) w = v[0];
++    }
++    if (!band) {
++        err = "mode required";
++    } else {
++        struct phy_bands pb;
++        read_phy_bands(phy, &pb);
++        for (int pass = 0; pass < 2 && !pick; pass++) {
++            for (uint16_t i = 0; i + 4 <= fll && !pick; i += 4) {
++                uint32_t f = rd32(fl + i), c;
++                int have = 0;
++                for (int k = 0; k < pb.nfreq; k++)
++                    if (pb.freq[k] == f) have = 1;
++                if (!have || !(c = scan_desc_centre(f, band, w))) continue;
++                if (pass == 0 && ((f >= 5260 && f <= 5320) ||
++                                  (f >= 5500 && f <= 5720)))
++                    continue;                      /* DFS: CAC first */
++                pick = f;
++                centre = c;
++            }
++        }
++        if (!pick) err = "mode not supported";
++    }
++    if (pick) {
++        n = add_chan_desc(body, 0, pick, w, band, centre);
++    } else {
++        uint8_t code[4];
++        put32(code, 2);
++        n += put_el(body + n, 0x0001, code, 4);
++        n += put_el(body + n, 0x0002, err, (uint16_t)strlen(err));
++    }
++    printf("RX 0x6012 phy%d band=0x%02x width=%u candidates=%u -> 0xE012 %u/%u%s%s\n",
++           phy, band, w, (unsigned)(fll / 4), pick, centre,
++           err ? " error: " : "", err ? err : "");
++    fflush(stdout);
++    send_hdr_msg(ssl, 0xE012, hdr, body, (uint16_t)n);
++}
++
+ static size_t add_channel_tlvs(uint8_t *b, size_t n, int phy)
+ {
+     struct phy_bands pb;
+@@ -771,13 +868,16 @@ static void createvap_response(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
+     n = add_channel_tlvs(body, n, phy);   /* returns the absolute offset */
+     size_t nc = n;
+ 
+-    /* 0x0061 = current operating frequency (BE32).  The manager stores it in
+-       phy+0x30 and sets "current freq known" (phy+0x34), which chansel uses. */
++    /* 0x0061 = highest tx power the regulatory domain allows on the current
++       channel, in dBm (BE32).  RouterOS 7.25.1 shows it as the radio's
++       current-max-reg-power; a real cAP ax sends 20 (2.4 GHz) and 30
++       (5500 MHz).  It is not the frequency, which the manager showed as
++       "current-max-reg-power=5180". */
+     {
+         uint8_t cf[4];
+-        uint32_t hf = curfreq;
+-        if (hf) {
+-            put32(cf, hf);
++        int dbm = curfreq ? phy_max_reg_dbm(phy, curfreq) : 0;
++        if (dbm) {
++            put32(cf, (uint32_t)dbm);
+             n += put_el(body + n, 0x61, cf, 4);
+         }
+     }
+diff --git a/native/src/main.inc b/native/src/main.inc
+index 02bf3ef..3e03a10 100644
+--- a/native/src/main.inc
++++ b/native/src/main.inc
+@@ -467,8 +467,11 @@ static int run_once(struct cfg *c)
+             }
+         } else if (type == TYPE_POLL) {   /* periodic status poll */
+             static int n27;
+-            /* The genuine CAP answers with MAC/vapid/ifindex/ifname/current
+-               freq; the manager only reads 0x61. */
++            /* The genuine CAP answers with MAC/vapid/ifindex/ifname and
++               0x61; the manager only reads 0x61, the current tx power in
++               dBm (RouterOS 7.25.1 shows it as the interface's tx-power).
++               It is not the frequency: the manager showed "tx-power: 2412"
++               on both radios. */
+             int p27 = port >> 8, v27 = port & 0xff;
+             char in27[32];
+             uint8_t m27[6] = {0}, b27[BODY_MAX], x27[4];
+@@ -484,9 +487,9 @@ static int run_once(struct cfg *c)
+             z27 += put_el(b27 + z27, 0x48, x27, 4);
+             z27 += put_el(b27 + z27, 0x49, in27, (uint16_t)strlen(in27));
+             {
+-                uint32_t hf = phy_freq_hint(p27 >> 8);
+-                if (hf) {
+-                    put32(x27, hf);
++                int dbm = iface_txpower_dbm(in27);
++                if (dbm) {
++                    put32(x27, (uint32_t)dbm);
+                     z27 += put_el(b27 + z27, 0x61, x27, 4);
+                 }
+             }
+@@ -632,17 +635,10 @@ static int run_once(struct cfg *c)
+                 }
+                 break;
+             }
+-        } else if (type == 0x6012 && getenv("CAPAGENT_ACK_6012")) {
+-            /* Not in the upstream message reference: RouterOS 7.25.1 sends
+-             * one per radio while its interface is "selecting channel"
+-             * (a configuration without a fixed channel.frequency): a scan
+-             * request whose result format is unknown. Experimental:
+-             * acknowledge it like 0x6016/0x600c; the manager then reports
+-             * "no available channels" instead of waiting. */
+-            printf("RX 0x6012 port=0x%04x len=%u -> 0xE012 (empty)\n",
+-                   port, len);
+-            fflush(stdout);
+-            send_hdr_msg(&ssl, 0xE012, hdr + 2, NULL, 0);
++        } else if (type == 0x6012) {
++            /* Channel scan while the manager chooses a channel (a
++             * configuration without a fixed channel.frequency). */
++            scan_reply(&ssl, hdr + 2, port >> 8, body, len);
+         } else if (type != TYPE_ECHO_RESP && type != TYPE_JOIN_RESP) {
+             dump_raw("other", type, port, body, len);
+             printf("RX type=0x%04x port=0x%04x len=%d ", type, port, len);
+diff --git a/native/src/stats.inc b/native/src/stats.inc
+index 862b03e..5f5ff2a 100644
+--- a/native/src/stats.inc
++++ b/native/src/stats.inc
+@@ -56,6 +56,43 @@ static void iface_chan(const char *ifn, unsigned *freq, unsigned *width)
+     pclose(fp);
+ }
+ 
++/* Current tx power of an AP interface in whole dBm, from `iw dev <if> info`
++ * ("txpower 20.00 dBm"); 0 when unknown.  The manager polls every VAP about
++ * once a second, so the value is kept for 10 s per interface. */
++static int iface_txpower_dbm(const char *ifn)
++{
++    static struct { char ifn[20]; int dbm; time_t at; } cache[16];
++    struct timespec ts;
++    int slot = -1, oldest = 0;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    for (int i = 0; i < 16; i++) {
++        if (!strncmp(cache[i].ifn, ifn, sizeof(cache[i].ifn) - 1)) {
++            slot = i;
++            break;
++        }
++        if (cache[i].at < cache[oldest].at) oldest = i;
++    }
++    if (slot >= 0 && ts.tv_sec - cache[slot].at < 10)
++        return cache[slot].dbm;
++    if (slot < 0) slot = oldest;
++
++    char cmd[96], line[256];
++    double v = 0.0;
++    snprintf(cmd, sizeof(cmd), "/usr/sbin/iw dev %s info 2>/dev/null", ifn);
++    FILE *fp = popen(cmd, "r");
++    if (fp) {
++        while (fgets(line, sizeof(line), fp)) {
++            char *p = strstr(line, "txpower ");
++            if (p) sscanf(p, "txpower %lf dBm", &v);
++        }
++        pclose(fp);
++    }
++    snprintf(cache[slot].ifn, sizeof(cache[slot].ifn), "%s", ifn);
++    cache[slot].dbm = v > 0.0 && v < 64.0 ? (int)(v + 0.5) : 0;
++    cache[slot].at = ts.tv_sec;
++    return cache[slot].dbm;
++}
++
+ /* "tx bitrate:\t866.7 MBit/s ..." -> kbit/s; the manager multiplies the
+  * wire value by 1000 (work-T7 §4).  0 when absent or the rate is 0. */
+ static uint32_t iw_bitrate_kbps(const char *line, const char *tag)
+diff --git a/native/src/util.inc b/native/src/util.inc
+index 0dd8e98..9ce7173 100644
+--- a/native/src/util.inc
++++ b/native/src/util.inc
+@@ -561,6 +561,31 @@ static void read_phy_bands(int phy, struct phy_bands *pb)
+     if (have6) pb->band[pb->nband++] = band6_for(phy_has_eht(phy));
+ }
+ 
++/* Highest tx power the regulatory domain allows on one frequency, in dBm,
++ * as "iw phy info" lists it ("* 5180.0 MHz [36] (23.0 dBm)").  0 when the
++ * frequency is not listed or disabled. */
++static int phy_max_reg_dbm(int phy, uint32_t freq)
++{
++    char cmd[128], line[256], pname[32];
++    int dbm = 0;
++    phy = real_phy(phy);
++    phy_name_by_index(phy, pname, sizeof(pname));
++    snprintf(cmd, sizeof(cmd), "%s phy %s info 2>/dev/null", iw_exe(), pname);
++    FILE *fp = popen(cmd, "r");
++    if (!fp) return 0;
++    while (fgets(line, sizeof(line), fp)) {
++        uint32_t f;
++        const char *p;
++        if (!parse_iw_frequency(line, &f) || f != freq) continue;
++        if ((p = strchr(line, '(')) && isdigit((unsigned char)p[1]) &&
++            strstr(p, "dBm"))
++            dbm = atoi(p + 1);
++        break;
++    }
++    pclose(fp);
++    return dbm > 0 && dbm < 64 ? dbm : 0;
++}
++
+ static uint8_t band_code_for_freq(uint32_t f)
+ {
+     if (f < 3000) return 0x81;      /* 2ghz-g */
