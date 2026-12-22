@@ -40,35 +40,105 @@ call() {
 	uclient-fetch -q -T 10 -O - --post-data="$req" "$WASP_URL"
 }
 
-# ath9k EEPROM for the WASP wmac (2.4 GHz): 0x440 bytes stored byte-reversed in
-# urlader, ending at 0x1995 (starts with version 2/template 2, then macwlan and
-# "AVM7490_CAL1_V7")
+is_7490() {
+	case "$(board_name)" in
+	avm,fritz7490|avm,fritz7490-micron) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# 7490 urlader records at 0x980: version, type, big-endian 16-bit length.
+# Only read headers here. The DECT record can shift either radio by 21 bytes.
+# cal_offset <mtd> <type> <offset within record> <original fixed offset>
+cal_offset() {
+	local pos=$((0x980)) head size i found= seen=
+	for i in 1 2 3; do
+		head=$(hexdump -v -s "$pos" -n 4 -e '1/1 "%02x"' "$1") || break
+		case "$head" in
+		02001001|02021001) size=4097 ;;
+		02010011) size=17 ;; # skip DECT without reading its payload
+		0200*|0201*|0202*) break ;; # known type with an invalid length
+		????????)
+			# Unknown first header: try the old offset under the same checks.
+			[ "$i" = 1 ] && found=$4
+			break ;;
+		*) break ;;
+		esac
+		case " $seen " in *" $head "*) return 1 ;; esac
+		seen="$seen $head"
+		[ "$head" = "$2"1001 ] && found=$((pos + $3))
+		pos=$((pos + 4 + size))
+	done
+	[ -n "$found" ] || return 1
+	echo "$found"
+}
+
+# The uncompressed AR9300 record ends at the end of the 0x0200 payload.
+# Read the backwards header, EEPROM and checksum. Only send the EEPROM.
 caldata_hex() {
-	local mtd=$(find_mtd_chardev urlader)
-	hexdump -v -s 0x1556 -n $((0x440)) -e '1/1 "%02x\n"' "$mtd" |
-		awk '{ b[NR] = $1 } END { for (i = NR; i > 0; i--) printf "%s", b[i] }'
+	local mtd off
+	mtd=$(find_mtd_chardev urlader)
+	[ -n "$mtd" ] || return 1
+	# Keep the original extraction on boards with an unverified layout.
+	if ! is_7490; then
+		hexdump -v -s 0x1556 -n $((0x440)) -e '1/1 "%02x\n"' "$mtd" |
+			awk '{ b[NR] = $1 } END { for (i = NR; i > 0; i--) printf "%s", b[i] }'
+		return
+	fi
+	off=$(cal_offset "$mtd" 0200 $((4 + 4097 - 4 - 0x440)) 0x1556) || return 1
+	hexdump -v -s $((off - 2)) -n $((0x440 + 6)) -e '1/1 "%02x\n"' "$mtd" |
+		awk -v len=$((0x440)) '
+		{ b[NR] = ("0x" $1) + 0 }
+		END {
+			if (NR != len + 6 || b[NR] >= 32 ||
+			    (b[NR - 1] % 128) * 16 + int(b[NR - 2] / 16) != len)
+				exit 1
+			last = NR - 4
+			for (i = 0; i < 13; i++)
+				tag = tag sprintf("%c", b[last - 8 - i])
+			if (b[last] != 2 || b[last - 1] != 2 || tag != "AVM7490_CAL1_")
+				exit 1
+			for (i = last; i > 2; i--)
+				sum += b[i]
+			if (sum % 65536 != b[1] * 256 + b[2])
+				exit 1
+			for (i = last; i > 2; i--)
+				printf "%02x", b[i]
+		}'
 }
 
 push_caldata() {
-	json_init; json_add_string hex "$(caldata_hex)"
+	local hex
+	hex=$(caldata_hex) || { echo '{"error":"no valid 2.4 GHz calibration in urlader"}'; return 1; }
+	json_init; json_add_string hex "$hex"
 	call caldata "$(json_dump)"
 }
 
-# QCA988x calibration for the PCIe radio (5 GHz): 0x844 bytes stored as they
-# are in urlader from 0x199f. Starts with its length (0x0844, little endian),
-# then checksum, version, template, MAC and later "AVM7490_CAL2_..."; the
-# 16 bit words XOR to 0xffff. Nothing is printed unless all of that holds.
-CAL5_OFF=0x199f
+# QCA988x calibration starts one byte into the 0x0202 payload. Check
+# little-endian length, board marker and XOR before sending anything.
 CAL5_LEN=0x844
 
 caldata5g_hex() {
-	local mtd=$(find_mtd_chardev urlader)
+	local mtd off=0x199f marker=
+	mtd=$(find_mtd_chardev urlader)
 	[ -n "$mtd" ] || return 1
-	hexdump -v -s $CAL5_OFF -n $((CAL5_LEN)) -e '1/1 "%02x\n"' "$mtd" |
-		awk -v len=$((CAL5_LEN)) '
-		{ b[NR] = $1 }
+	if is_7490; then
+		off=$(cal_offset "$mtd" 0202 5 "$off") || return 1
+		marker=AVM7490_CAL2_
+	fi
+	hexdump -v -s "$off" -n $((CAL5_LEN)) -e '1/1 "%02x\n"' "$mtd" |
+		awk -v len=$((CAL5_LEN)) -v marker="$marker" '
+		{
+			b[NR] = $1
+			if (marker) {
+				c = ("0x" $1) + 0
+				text = text sprintf("%c", c >= 32 && c <= 126 ? c : 46)
+			}
+		}
 		END {
 			if (NR != len || b[1] b[2] != sprintf("%02x%02x", len % 256, int(len / 256)))
+				exit 1
+			if (marker && !index(text, marker))
 				exit 1
 			for (i = 1; i < NR; i += 2)
 				x = xor(x, ("0x" b[i]) + 256 * ("0x" b[i + 1]))
@@ -247,11 +317,11 @@ log)
 	json_get_var m msgs
 	[ -n "$m" ] && printf -- '--- capagent messages ---\n%s\n' "$m"
 	exit 0 ;;
-caldata) push_caldata ;;
-caldata5g) push_caldata5g ;;
+caldata) push_caldata || exit 1 ;;
+caldata5g) push_caldata5g || exit 1 ;;
 wireless) push_wireless ;;
 config) wireless_config; echo "# CAPsMAN:"; capsman_config; exit 0 ;;
-all) push_caldata; echo; push_caldata5g; echo; push_wireless ;;
+all) push_caldata || exit 1; echo; push_caldata5g; echo; push_wireless ;;
 *) echo "usage: $0 [status|log|caldata|caldata5g|wireless|config|all]" >&2; exit 1 ;;
 esac
 echo
