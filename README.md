@@ -216,12 +216,14 @@ by DHCP on the LAN. It joins without a certificate (it keeps nothing over a
 reboot); the manager must not require one (`require-peer-certificate=no`).
 The local access point settings are not used while CAPsMAN is on.
 
-The manager must give the WASP a configuration with a fixed
-`channel.frequency` per radio: the channel scan that CAPsMAN asks for
-otherwise is not implemented, and the radio stays in "selecting channel"
-(or "no available channels"). The radios offer 2.4 GHz `2ghz-g`/`2ghz-n`
-and 5 GHz `5ghz-a`/`5ghz-n`/`5ghz-ac`; provisioning rules for `ax` do not
-match them.
+Best give the WASP a configuration with a fixed `channel.frequency` per
+radio. Without one CAPsMAN asks for a channel scan, and the WASP answers with
+the first allowed channel without radar detection (DFS); it does not measure
+how busy the channels are. The radios offer 2.4 GHz `2ghz-g`/`2ghz-n` and
+5 GHz `5ghz-a`/`5ghz-n`/`5ghz-ac`, so provisioning rules for `ax` do not
+match them. With `wasp.capsman.announce_ax=1` (LuCI: "Offer the radios as
+Wi-Fi 6 (ax)") they are offered as `2ghz-ax`/`5ghz-ax` as well and take such
+rules; they still send 802.11n/ac.
 
 Security comes from the manager. Tested with RouterOS 7.25.1 and a
 `wpa2-psk,wpa3-psk` profile with `ft=yes`: an Android phone, an iPhone and
@@ -319,7 +321,9 @@ repeated by itself.
 - The settings live on the host in `/etc/config/wasp`. The service
   `avm-wasp` boots the WASP, pushes the radio calibration data (read from the
   box's `urlader` partition) and a wireless config built from those settings
-  to the WASP's rpcd, and pushes again on every change.
+  to the WASP's rpcd, and pushes again on every change. On the 7490 the
+  calibration data are found by the type of their factory record, whose order
+  differs between units.
 - 5 GHz: the QCA988x sits on PCIe root complex 0 of the WASP. The netboot
   firmware has already brought the link up; ath10k gets its calibration data
   (0x844 bytes from `urlader`, checked by length and checksum) as
@@ -359,8 +363,8 @@ sysupgrade):
 - WASP image: `tools/build-wasp-image.sh` runs `wasp-image/build-in-pod.sh`
   in a Debian 13 container (OpenWrt 25.12, target `ath79/generic`, device
   `avm_fritzx490-wasp`); `tools/mk-k3s-build.py` does the same as a
-  Kubernetes pod. The image size must end up as 212 modulo 1024: the stage 1
-  firmware accepts nothing else; the build takes care of it.
+  Kubernetes pod. The build pads the image to 212 modulo 1024 bytes, and
+  `firmware.sh` on the box checks for that.
 - Flash image: `tools/mk-wasp-sysupgrade.sh` (step 3), with
   `tools/eva-split.py`, `tools/build-dtb.sh` and `tools/eva-pack.sh`.
 
