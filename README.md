@@ -68,7 +68,14 @@ python3 -I avm-wasp/tools/wasp-fw-extract.py FRITZ.Box_7490-07.63.image
 This writes `netboot.fw` (13 380 bytes) and says whether it is a build known
 to boot the WASP. It is AVM's firmware: keep it for yourself, do not share it.
 
-### 3. Build the packages, the WASP image and the flash image
+### 3. Get or build the packages, the WASP image and the flash image
+
+The [releases](https://github.com/OKDaG/avm-wasp/releases) have all of them
+ready for OpenWrt 25.12.6, with checksums in `SHA256SUMS`. Download the three
+`.apk` files, `wasp-image.bin` and the sysupgrade image for your NAND type to
+`avm-wasp/deploy/`, name the latter `wasp-sysupgrade.bin`, and go on with
+step 4. You then need neither Docker nor the SDK and the OpenWrt clone of
+step 0. To build them yourself:
 
 The official sysupgrade image does not know the WASP: its device tree lacks
 the WASP node and the `lan-wasp` switch port. `tools/mk-wasp-sysupgrade.sh`
